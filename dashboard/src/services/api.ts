@@ -98,15 +98,22 @@ export interface Campaign {
   media_mime: string | null;
   media_size: number | null;
   has_media: boolean;
+  media_count: number;
+  media_names: string[];
 }
 
 export const campaignsApi = {
-  create: (payload: { message: string; phones: string[]; media?: File }) => {
-    if (payload.media) {
+  create: (payload: { message: string; phones: string[]; media?: File | File[] }) => {
+    const files = payload.media
+      ? Array.isArray(payload.media)
+        ? payload.media
+        : [payload.media]
+      : [];
+    if (files.length > 0) {
       const form = new FormData();
       form.set('message', payload.message);
       form.set('phones', JSON.stringify(payload.phones));
-      form.set('media', payload.media);
+      for (const file of files) form.append('media', file);
       return request<Campaign>('/campaigns', { method: 'POST', body: form });
     }
     return request<Campaign>('/campaigns', {

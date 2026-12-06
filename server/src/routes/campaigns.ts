@@ -3,7 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../auth.js';
 import { config } from '../config.js';
-import { assertAllowedUpload, tmpRoot } from '../media.js';
+import { assertAllowedUpload, MAX_CAMPAIGN_IMAGES, tmpRoot } from '../media.js';
 import {
   cancelCampaign,
   createCampaign,
@@ -24,7 +24,7 @@ const upload = multer({
       cb(null, `${Date.now()}-${safe}`);
     },
   }),
-  limits: { fileSize: config.mediaMaxUploadBytes, files: 1 },
+  limits: { fileSize: config.mediaMaxUploadBytes, files: MAX_CAMPAIGN_IMAGES },
 });
 
 function unlinkQuiet(filePath?: string): void {
@@ -66,7 +66,7 @@ campaignsRouter.get('/:id', (req, res) => {
 });
 
 campaignsRouter.post('/', (req, res, next) => {
-  upload.single('media')(req, res, err => {
+  upload.array('media', MAX_CAMPAIGN_IMAGES)(req, res, err => {
     if (!err) {
       next();
       return;
@@ -76,10 +76,14 @@ campaignsRouter.post('/', (req, res, next) => {
       res.status(400).json({ error: 'File too large (max 100 MB)' });
       return;
     }
+    if (code === 'LIMIT_FILE_COUNT' || code === 'LIMIT_UNEXPECTED_FILE') {
+      res.status(400).json({ error: `Too many images (max ${MAX_CAMPAIGN_IMAGES})` });
+      return;
+    }
     res.status(400).json({ error: err instanceof Error ? err.message : 'Upload failed' });
   });
 }, (req, res) => {
-  const uploaded = req.file;
+  const uploaded = Array.isArray(req.files) ? req.files : [];
   try {
     const message = String(req.body?.message ?? '');
     const phones = parsePhones(req.body?.phones);
@@ -93,21 +97,36 @@ campaignsRouter.post('/', (req, res, next) => {
         : undefined;
 
     let media: Parameters<typeof createCampaign>[0]['media'];
-    if (uploaded) {
-      const kind = assertAllowedUpload(uploaded.originalname, uploaded.mimetype, uploaded.size);
+    let images: Parameters<typeof createCampaign>[0]['images'];
+    if (uploaded.length === 1) {
+      const file = uploaded[0];
+      const kind = assertAllowedUpload(file.originalname, file.mimetype, file.size);
       media = {
-        tmpPath: uploaded.path,
-        originalName: uploaded.originalname,
-        mime: uploaded.mimetype,
-        size: uploaded.size,
+        tmpPath: file.path,
+        originalName: file.originalname,
+        mime: file.mimetype,
+        size: file.size,
         kind,
       };
+    } else if (uploaded.length > 1) {
+      images = uploaded.map(file => {
+        const kind = assertAllowedUpload(file.originalname, file.mimetype, file.size);
+        if (kind !== 'image') {
+          throw Object.assign(new Error('Only photos can be attached together'), { status: 400 });
+        }
+        return {
+          tmpPath: file.path,
+          originalName: file.originalname,
+          mime: file.mimetype,
+          size: file.size,
+        };
+      });
     }
 
-    const campaign = createCampaign({ message, phones, delayMinMs, delayMaxMs, media });
+    const campaign = createCampaign({ message, phones, delayMinMs, delayMaxMs, media, images });
     res.status(201).json(toPublicCampaign(campaign));
   } catch (err) {
-    unlinkQuiet(uploaded?.path);
+    for (const file of uploaded) unlinkQuiet(file.path);
     const status = (err as { status?: number }).status ?? 500;
     res.status(status).json({
       error: err instanceof Error ? err.message : 'Failed to create campaign',

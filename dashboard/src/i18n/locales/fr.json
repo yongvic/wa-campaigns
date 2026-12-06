@@ -89,7 +89,8 @@
       "messageOptionalHint": "Légende optionnelle. {{count}} / 4096 caractères",
       "attachment": "Fichier",
       "attachmentHint": "Photo (JPG/PNG, 16 Mo), vidéo (MP4/MKV/AVI, 100 Mo) ou document (50 Mo).",
-      "imageHint": "JPG ou PNG, 16 Mo maximum.",
+      "imageHint": "JPG ou PNG, 16 Mo maximum par photo. Jusqu’à 10 photos : elles partent l’une après l’autre, et la légende n’est mise que sur la première.",
+      "attachmentAdd": "Ajouter des images",
       "videoHint": "MP4, MKV ou AVI, 100 Mo maximum.",
       "docHint": "PDF, Office, ZIP… 50 Mo maximum.",
       "attachmentChoose": "Joindre un fichier",
@@ -157,7 +158,8 @@
       "wrongMediaType": "Ce fichier ne correspond pas au type choisi.",
       "startFailed": "Impossible de démarrer la campagne.",
       "fileType": "Ce type de fichier n’est pas autorisé.",
-      "fileTooLarge": "Fichier trop volumineux (max {{max}} Mo pour {{kind}})."
+      "fileTooLarge": "Fichier trop volumineux (max {{max}} Mo pour {{kind}}).",
+      "tooManyImages": "{{max}} photos maximum par campagne."
     },
     "mediaKind": {
       "image": "photo",

@@ -43,6 +43,8 @@ export async function parseContactsFile(file: File): Promise<string[]> {
 export function estimateCampaignMinutes(
   recipientCount: number,
   avgDelayMs = 6500,
+  extraSendsPerRecipient = 0,
 ): number {
-  return Math.max(1, Math.ceil((recipientCount * avgDelayMs) / 60_000));
+  const perRecipient = avgDelayMs + Math.max(0, extraSendsPerRecipient) * 800;
+  return Math.max(1, Math.ceil((recipientCount * perRecipient) / 60_000));
 }

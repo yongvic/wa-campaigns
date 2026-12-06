@@ -681,6 +681,7 @@
 
 .media-attach { margin-top: 1.25rem; }
 .media-attach-label { margin: 0 0 0.25rem; font-weight: 600; }
+.media-attach-list { display: flex; flex-direction: column; gap: 0.5rem; }
 .media-drop { margin-top: 0.75rem; padding: 1rem; flex-direction: row; justify-content: center; }
 .media-attach-preview {
   display: flex;

@@ -24,6 +24,7 @@ const BLOCKED_EXT = new Set([
 ]);
 
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const MAX_CAMPAIGN_IMAGES = 10;
 
 export function mediaRoot(): string {
   const dir = path.join(config.dataDir, 'media');
@@ -81,14 +82,10 @@ export function safeExt(filename: string): string {
   return ext.slice(0, 12) || '.bin';
 }
 
-export function persistCampaignMedia(
-  campaignId: string,
-  tmpPath: string,
-  originalName: string,
-): string {
+function moveIntoCampaignDir(campaignId: string, tmpPath: string, filename: string): string {
   const dir = path.join(mediaRoot(), campaignId);
   fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, `media${safeExt(originalName)}`);
+  const dest = path.join(dir, filename);
   try {
     fs.renameSync(tmpPath, dest);
   } catch {
@@ -96,6 +93,23 @@ export function persistCampaignMedia(
     fs.unlinkSync(tmpPath);
   }
   return dest;
+}
+
+export function persistCampaignMedia(
+  campaignId: string,
+  tmpPath: string,
+  originalName: string,
+): string {
+  return moveIntoCampaignDir(campaignId, tmpPath, `media${safeExt(originalName)}`);
+}
+
+export function persistCampaignImage(
+  campaignId: string,
+  tmpPath: string,
+  originalName: string,
+  index: number,
+): string {
+  return moveIntoCampaignDir(campaignId, tmpPath, `image-${index}${safeExt(originalName)}`);
 }
 
 export function removeCampaignMedia(campaignId: string): void {

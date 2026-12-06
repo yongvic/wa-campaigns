@@ -2,15 +2,25 @@ import fs from 'node:fs';
 import { nanoid } from 'nanoid';
 import {
   getDb,
+  listCampaignMedia,
   nowIso,
   recountCampaign,
+  type CampaignMediaRow,
   type CampaignRow,
   type CampaignStatus,
   type RecipientRow,
 } from './db.js';
 import { checkUser, sendMediaMessage, sendTextMessage } from './gowa.js';
 import { config } from './config.js';
-import { mimeForSend, persistCampaignMedia, removeCampaignMedia, type MediaKind } from './media.js';
+import {
+  assertAllowedUpload,
+  MAX_CAMPAIGN_IMAGES,
+  mimeForSend,
+  persistCampaignImage,
+  persistCampaignMedia,
+  removeCampaignMedia,
+  type MediaKind,
+} from './media.js';
 
 let running = false;
 let wake: (() => void) | null = null;
@@ -18,6 +28,8 @@ let wake: (() => void) | null = null;
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
+
+const IMAGE_SEND_GAP_MS = 800;
 
 function randomDelay(minMs: number, maxMs: number): number {
   const lo = Math.min(minMs, maxMs);
@@ -51,9 +63,29 @@ export function createCampaign(input: {
     size: number;
     kind: MediaKind;
   };
+  images?: Array<{
+    tmpPath: string;
+    originalName: string;
+    mime: string;
+    size: number;
+  }>;
 }): CampaignRow {
+  const images = input.images ?? [];
+  if (images.length > 0 && input.media) {
+    throw Object.assign(new Error('Send either one file or several images'), { status: 400 });
+  }
+  if (images.length > MAX_CAMPAIGN_IMAGES) {
+    throw Object.assign(new Error(`Too many images (max ${MAX_CAMPAIGN_IMAGES})`), { status: 400 });
+  }
+  for (const image of images) {
+    const kind = assertAllowedUpload(image.originalName, image.mime, image.size);
+    if (kind !== 'image') {
+      throw Object.assign(new Error('Only photos can be attached together'), { status: 400 });
+    }
+  }
+
   const message = input.message.trim();
-  if (!input.media && !message) {
+  if (!input.media && images.length === 0 && !message) {
     throw Object.assign(new Error('Message or media is required'), { status: 400 });
   }
   if (message.length > 4096) throw Object.assign(new Error('Message too long'), { status: 400 });
@@ -74,6 +106,18 @@ export function createCampaign(input: {
   const ts = nowIso();
   const delayMin = input.delayMinMs ?? config.campaignDelayMinMs;
   const delayMax = input.delayMaxMs ?? config.campaignDelayMaxMs;
+
+  if (images.length > 0) {
+    return createImageSetCampaign({
+      id,
+      message,
+      phones,
+      delayMin,
+      delayMax,
+      ts,
+      images,
+    });
+  }
 
   const db = getDb();
   let mediaPath: string | null = null;
@@ -124,18 +168,104 @@ export function createCampaign(input: {
   return getCampaign(id)!;
 }
 
-export type PublicCampaign = Omit<CampaignRow, 'media_path'> & { has_media: boolean };
+export type PublicCampaign = Omit<CampaignRow, 'media_path'> & {
+  has_media: boolean;
+  media_count: number;
+  media_names: string[];
+};
 
 export function toPublicCampaign(row: CampaignRow): PublicCampaign {
   const { media_path, ...rest } = row;
+  const images = listCampaignMedia(row.id);
+  const mediaNames = images.length > 0 ? images.map(item => item.name) : rest.media_name ? [rest.media_name] : [];
   return {
     ...rest,
-    media_kind: rest.media_kind ?? null,
-    media_name: rest.media_name ?? null,
+    media_kind: images.length > 0 ? 'image' : (rest.media_kind ?? null),
+    media_name: mediaNames[0] ?? rest.media_name ?? null,
     media_mime: rest.media_mime ?? null,
     media_size: rest.media_size ?? null,
-    has_media: Boolean(media_path),
+    has_media: Boolean(media_path) || images.length > 0,
+    media_count: images.length > 0 ? images.length : media_path ? 1 : 0,
+    media_names: mediaNames,
   };
+}
+
+function createImageSetCampaign(input: {
+  id: string;
+  message: string;
+  phones: string[];
+  delayMin: number;
+  delayMax: number;
+  ts: string;
+  images: Array<{
+    tmpPath: string;
+    originalName: string;
+    mime: string;
+    size: number;
+  }>;
+}): CampaignRow {
+  const stored: Array<{ path: string; name: string; mime: string; size: number }> = [];
+  try {
+    input.images.forEach((image, index) => {
+      stored.push({
+        path: persistCampaignImage(input.id, image.tmpPath, image.originalName, index),
+        name: image.originalName,
+        mime: image.mime,
+        size: image.size,
+      });
+    });
+
+    const first = stored[0];
+    if (!first) {
+      throw Object.assign(new Error('At least one image is required'), { status: 400 });
+    }
+    const db = getDb();
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO campaigns (
+          id, message, status, delay_min_ms, delay_max_ms,
+          total, sent, failed, skipped, pending,
+          created_at, updated_at,
+          media_kind, media_path, media_name, media_mime, media_size
+        ) VALUES (?, ?, 'queued', ?, ?, ?, 0, 0, 0, ?, ?, ?, 'image', NULL, ?, ?, ?)`,
+      ).run(
+        input.id,
+        input.message,
+        input.delayMin,
+        input.delayMax,
+        input.phones.length,
+        input.phones.length,
+        input.ts,
+        input.ts,
+        first.name,
+        first.mime,
+        first.size,
+      );
+
+      const insertMedia = db.prepare(
+        `INSERT INTO campaign_media (campaign_id, position, kind, path, name, mime, size)
+         VALUES (?, ?, 'image', ?, ?, ?, ?)`,
+      );
+      stored.forEach((image, index) => {
+        insertMedia.run(input.id, index, image.path, image.name, image.mime, image.size);
+      });
+
+      const insert = db.prepare(
+        `INSERT INTO recipients (campaign_id, phone, status, created_at, updated_at)
+         VALUES (?, ?, 'pending', ?, ?)`,
+      );
+      for (const phone of input.phones) {
+        insert.run(input.id, phone, input.ts, input.ts);
+      }
+    });
+    tx();
+  } catch (err) {
+    removeCampaignMedia(input.id);
+    throw err;
+  }
+
+  kickWorker();
+  return getCampaign(input.id)!;
 }
 
 export function getCampaign(id: string): CampaignRow | undefined {
@@ -252,7 +382,15 @@ async function processOne(campaign: CampaignRow, recipient: RecipientRow): Promi
   recountCampaign(campaign.id);
 
   try {
-    if (campaign.media_kind && campaign.media_path) {
+    const images = listCampaignMedia(campaign.id);
+    if (images.length > 0) {
+      const finished = await sendCampaignImages(campaign, recipient.phone, images);
+      if (!finished) {
+        updateRecipient(recipient.id, 'failed', 'cancelled');
+        recountCampaign(campaign.id);
+        return;
+      }
+    } else if (campaign.media_kind && campaign.media_path) {
       if (!fs.existsSync(campaign.media_path)) {
         throw new Error('Campaign media file is missing');
       }
@@ -277,6 +415,36 @@ async function processOne(campaign: CampaignRow, recipient: RecipientRow): Promi
     );
   }
   recountCampaign(campaign.id);
+}
+
+async function sendCampaignImages(
+  campaign: CampaignRow,
+  phone: string,
+  images: CampaignMediaRow[],
+): Promise<boolean> {
+  for (let index = 0; index < images.length; index += 1) {
+    if (index > 0) {
+      const current = getCampaign(campaign.id);
+      if (!current || current.status === 'cancelled') return false;
+      await sleep(IMAGE_SEND_GAP_MS);
+      const afterGap = getCampaign(campaign.id);
+      if (!afterGap || afterGap.status === 'cancelled') return false;
+    }
+
+    const image = images[index];
+    if (!fs.existsSync(image.path)) {
+      throw new Error('Campaign media file is missing');
+    }
+    await sendMediaMessage({
+      kind: 'image',
+      phone,
+      filePath: image.path,
+      filename: image.name || 'image',
+      mime: mimeForSend('image', image.name || 'image', image.mime || ''),
+      caption: index === 0 ? campaign.message : undefined,
+    });
+  }
+  return true;
 }
 
 async function workerLoop(): Promise<void> {

@@ -43,6 +43,7 @@ type ContactSource = 'paste' | 'file' | 'contacts';
 type MessageKind = 'text' | 'image' | 'video' | 'file';
 type MediaKind = 'image' | 'video' | 'file';
 
+const MAX_IMAGES = 10;
 const BLOCKED_EXT = /\.(exe|bat|cmd|com|scr|pif|msi|js|vbs|ps1|sh|dll)$/i;
 const ACCEPT_BY_KIND: Record<MediaKind, string> = {
   image: 'image/jpeg,image/png,.jpg,.jpeg,.png',
@@ -72,6 +73,16 @@ function maxMbForKind(kind: MediaKind): number {
   if (kind === 'image') return 16;
   if (kind === 'video') return 100;
   return 50;
+}
+
+function fileKey(file: File): string {
+  return `${file.name}\0${file.size}\0${file.lastModified}`;
+}
+
+function attachmentNames(campaign: Campaign): string[] {
+  if (campaign.media_names && campaign.media_names.length > 0) return campaign.media_names;
+  if (campaign.has_media && campaign.media_name) return [campaign.media_name];
+  return [];
 }
 
 function formatBytes(size: number): string {
@@ -109,21 +120,23 @@ export function Campaigns() {
   const [loadingContacts, setLoadingContacts] = useState(false);
   const [messageKind, setMessageKind] = useState<MessageKind>('text');
   const [message, setMessage] = useState('');
-  const [mediaFile, setMediaFile] = useState<File | null>(null);
-  const [mediaPreviewUrl, setMediaPreviewUrl] = useState('');
+  const [mediaFiles, setMediaFiles] = useState<File[]>([]);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [starting, setStarting] = useState(false);
 
   useEffect(() => {
-    if (!mediaFile || classifyMediaFile(mediaFile) !== 'image') {
-      setMediaPreviewUrl('');
-      return;
-    }
-    const url = URL.createObjectURL(mediaFile);
-    setMediaPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [mediaFile]);
+    const urls = mediaFiles.map(file =>
+      classifyMediaFile(file) === 'image' ? URL.createObjectURL(file) : '',
+    );
+    setPreviewUrls(urls);
+    return () => {
+      for (const url of urls) {
+        if (url) URL.revokeObjectURL(url);
+      }
+    };
+  }, [mediaFiles]);
 
   useEffect(() => {
     if (!campaign || phase !== 'sending') return;
@@ -160,7 +173,15 @@ export function Campaigns() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [phase]);
 
-  const estimate = useMemo(() => estimateCampaignMinutes(phones.length), [phones.length]);
+  const estimate = useMemo(
+    () =>
+      estimateCampaignMinutes(
+        phones.length,
+        6500,
+        messageKind === 'image' ? Math.max(0, mediaFiles.length - 1) : 0,
+      ),
+    [phones.length, messageKind, mediaFiles.length],
+  );
 
   const filteredContacts = useMemo(() => {
     const q = contactSearch.trim().toLowerCase();
@@ -171,7 +192,7 @@ export function Campaigns() {
   }, [waContacts, contactSearch]);
 
   const canContinueMessage =
-    messageKind === 'text' ? Boolean(message.trim()) : Boolean(mediaFile);
+    messageKind === 'text' ? Boolean(message.trim()) : mediaFiles.length > 0;
 
   const verifyNumbers = async (parsed: string[], retryFailed = false) => {
     const toCheck = retryFailed ? checkSummary.failed.map(item => item.phone) : parsed;
@@ -262,40 +283,77 @@ export function Campaigns() {
     });
   };
 
-  const onMedia = (file: File | null) => {
-    if (!file || messageKind === 'text') return;
+  const mediaProblem = (file: File, kind: MediaKind): string => {
     if (BLOCKED_EXT.test(file.name) || !/\.[a-z0-9]+$/i.test(file.name)) {
-      setError(t('campaigns.errors.fileType'));
-      return;
+      return t('campaigns.errors.fileType');
     }
-    const kind = classifyMediaFile(file);
-    if (kind !== messageKind) {
-      setError(t('campaigns.errors.wrongMediaType'));
-      return;
-    }
+    const actual = classifyMediaFile(file);
+    if (actual !== kind) return t('campaigns.errors.wrongMediaType');
     const maxMb = maxMbForKind(kind);
     if (file.size > maxMb * 1024 * 1024) {
-      setError(
-        t('campaigns.errors.fileTooLarge', {
-          max: maxMb,
-          kind: t(`campaigns.mediaKind.${kind}`),
-        }),
-      );
+      return t('campaigns.errors.fileTooLarge', {
+        max: maxMb,
+        kind: t(`campaigns.mediaKind.${kind}`),
+      });
+    }
+    return '';
+  };
+
+  const addMediaFiles = (list: FileList | null) => {
+    if (!list || list.length === 0 || messageKind === 'text') return;
+    const incoming = Array.from(list);
+
+    if (messageKind !== 'image') {
+      const problem = mediaProblem(incoming[0], messageKind);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+      setError('');
+      setMediaFiles([incoming[0]]);
       return;
     }
+
+    const next = [...mediaFiles];
+    const seen = new Set(next.map(fileKey));
+    let problem = '';
+    for (const file of incoming) {
+      const issue = mediaProblem(file, 'image');
+      if (issue) {
+        problem = issue;
+        continue;
+      }
+      const key = fileKey(file);
+      if (seen.has(key)) continue;
+      if (next.length >= MAX_IMAGES) {
+        problem = t('campaigns.errors.tooManyImages', { max: MAX_IMAGES });
+        break;
+      }
+      next.push(file);
+      seen.add(key);
+    }
+    setError(problem);
+    setMediaFiles(next);
+  };
+
+  const removeMedia = (index: number) => {
+    setMediaFiles(current => current.filter((_, i) => i !== index));
     setError('');
-    setMediaFile(file);
   };
 
   const changeMessageKind = (kind: MessageKind) => {
     setMessageKind(kind);
     setError('');
     if (kind === 'text') {
-      setMediaFile(null);
+      setMediaFiles([]);
       return;
     }
-    if (mediaFile && classifyMediaFile(mediaFile) !== kind) {
-      setMediaFile(null);
+    if (kind !== 'image' && mediaFiles.length > 1) {
+      setMediaFiles([]);
+      return;
+    }
+    if (mediaFiles.some(file => classifyMediaFile(file) !== kind)) {
+      setMediaFiles([]);
     }
   };
 
@@ -304,7 +362,7 @@ export function Campaigns() {
       setError(t('campaigns.errors.noMessage'));
       return;
     }
-    if (messageKind !== 'text' && !mediaFile) {
+    if (messageKind !== 'text' && mediaFiles.length === 0) {
       setError(t('campaigns.errors.needMedia'));
       return;
     }
@@ -321,7 +379,7 @@ export function Campaigns() {
       setError(t('campaigns.errors.noMessage'));
       return;
     }
-    if (messageKind !== 'text' && !mediaFile) {
+    if (messageKind !== 'text' && mediaFiles.length === 0) {
       setError(t('campaigns.errors.needMedia'));
       return;
     }
@@ -331,7 +389,7 @@ export function Campaigns() {
       const created = await campaignsApi.create({
         message: message.trim(),
         phones,
-        media: messageKind === 'text' ? undefined : (mediaFile ?? undefined),
+        media: messageKind === 'text' ? undefined : mediaFiles,
       });
       setCampaign(created);
       setPhase('sending');
@@ -357,7 +415,7 @@ export function Campaigns() {
     setPhones([]);
     setPasteText('');
     setMessage('');
-    setMediaFile(null);
+    setMediaFiles([]);
     setMessageKind('text');
     setCheckSummary(emptyCheck());
     setSelectedContacts([]);
@@ -400,9 +458,9 @@ export function Campaigns() {
         <PageHeader title={t('campaigns.progress.title')} />
         <div className="campaign-card" style={{ maxWidth: 560, margin: '0 auto' }}>
           <p>{t('campaigns.progress.status', { status: campaign.status })}</p>
-          {campaign.has_media && campaign.media_name ? (
+          {attachmentNames(campaign).length > 0 ? (
             <p className="hint" style={{ marginTop: 8 }}>
-              {t('campaigns.review.attachment')} : {campaign.media_name}
+              {t('campaigns.review.attachment')} : {attachmentNames(campaign).join(', ')}
             </p>
           ) : null}
           <div className="progress-bar" style={{ height: 10, background: 'var(--bg-muted)', borderRadius: 999, overflow: 'hidden', margin: '16px 0' }}>
@@ -449,6 +507,37 @@ export function Campaigns() {
       : messageKind === 'video'
         ? t('campaigns.fields.videoHint')
         : t('campaigns.fields.docHint');
+
+  const attachedFiles = (removable: boolean) =>
+    mediaFiles.map((file, index) => {
+      const kind = classifyMediaFile(file);
+      return (
+        <div className={`media-attach-preview${removable ? '' : ' review-media'}`} key={fileKey(file)}>
+          {previewUrls[index] ? (
+            <img src={previewUrls[index]} alt="" />
+          ) : kind === 'video' ? (
+            <Film size={28} />
+          ) : (
+            <FileText size={28} />
+          )}
+          <div className="media-attach-meta">
+            <strong>{file.name}</strong>
+            <span>
+              {t(`campaigns.mediaKind.${kind}`)} · {formatBytes(file.size)}
+            </span>
+          </div>
+          {removable ? (
+            <button
+              type="button"
+              className="btn-secondary media-attach-remove"
+              onClick={() => removeMedia(index)}
+            >
+              <X size={16} /> {t('campaigns.fields.attachmentRemove')}
+            </button>
+          ) : null}
+        </div>
+      );
+    });
 
   return (
     <div className="campaign-product-page campaigns-page">
@@ -683,44 +772,24 @@ export function Campaigns() {
           {messageKind !== 'text' && (
             <>
               <p className="hint">{mediaHint}</p>
-              {mediaFile ? (
-                <div className="media-attach-preview">
-                  {mediaPreviewUrl ? (
-                    <img src={mediaPreviewUrl} alt="" />
-                  ) : messageKind === 'video' ? (
-                    <Film size={28} />
-                  ) : (
-                    <FileText size={28} />
-                  )}
-                  <div className="media-attach-meta">
-                    <strong>{mediaFile.name}</strong>
-                    <span>
-                      {t(`campaigns.mediaKind.${classifyMediaFile(mediaFile)}`)} · {formatBytes(mediaFile.size)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-secondary media-attach-remove"
-                    onClick={() => setMediaFile(null)}
-                  >
-                    <X size={16} /> {t('campaigns.fields.attachmentRemove')}
-                  </button>
-                </div>
-              ) : null}
+              {mediaFiles.length > 0 ? <div className="media-attach-list">{attachedFiles(true)}</div> : null}
               <label className="file-drop media-drop">
                 <input
                   type="file"
                   accept={ACCEPT_BY_KIND[messageKind]}
+                  multiple={messageKind === 'image'}
                   onChange={e => {
-                    onMedia(e.target.files?.[0] ?? null);
+                    addMediaFiles(e.target.files);
                     e.currentTarget.value = '';
                   }}
                 />
                 <Paperclip size={20} />
                 <span>
-                  {mediaFile
-                    ? t('campaigns.fields.attachmentChange')
-                    : t('campaigns.fields.attachmentChoose')}
+                  {mediaFiles.length === 0
+                    ? t('campaigns.fields.attachmentChoose')
+                    : messageKind === 'image'
+                      ? t('campaigns.fields.attachmentAdd')
+                      : t('campaigns.fields.attachmentChange')}
                 </span>
               </label>
               <label htmlFor="message" style={{ marginTop: 16, display: 'block' }}>
@@ -767,23 +836,7 @@ export function Campaigns() {
 
           <h3 style={{ marginTop: 20 }}>{t('campaigns.review.message')}</h3>
           <p className="hint">{t(`campaigns.messageTypes.${messageKind}`)}</p>
-          {mediaFile ? (
-            <div className="media-attach-preview review-media">
-              {mediaPreviewUrl ? (
-                <img src={mediaPreviewUrl} alt="" />
-              ) : messageKind === 'video' ? (
-                <Film size={28} />
-              ) : (
-                <FileText size={28} />
-              )}
-              <div className="media-attach-meta">
-                <strong>{mediaFile.name}</strong>
-                <span>
-                  {t(`campaigns.mediaKind.${classifyMediaFile(mediaFile)}`)} · {formatBytes(mediaFile.size)}
-                </span>
-              </div>
-            </div>
-          ) : null}
+          {mediaFiles.length > 0 ? <div className="media-attach-list">{attachedFiles(false)}</div> : null}
           {message.trim() ? (
             <pre className="message-preview">{message}</pre>
           ) : messageKind !== 'text' ? (

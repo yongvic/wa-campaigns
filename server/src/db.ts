@@ -50,6 +50,21 @@ export function initDb(): Database.Database {
 
     CREATE INDEX IF NOT EXISTS idx_recipients_campaign_status
       ON recipients(campaign_id, status);
+
+    CREATE TABLE IF NOT EXISTS campaign_media (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      path TEXT NOT NULL,
+      name TEXT NOT NULL,
+      mime TEXT,
+      size INTEGER NOT NULL,
+      FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_campaign_media_campaign
+      ON campaign_media(campaign_id, position);
   `);
 
   migrateCampaignMediaColumns(db);
@@ -106,6 +121,28 @@ export interface CampaignRow {
   media_name: string | null;
   media_mime: string | null;
   media_size: number | null;
+}
+
+export interface CampaignMediaRow {
+  id: number;
+  campaign_id: string;
+  position: number;
+  kind: 'image' | 'video' | 'file';
+  path: string;
+  name: string;
+  mime: string | null;
+  size: number;
+}
+
+export function listCampaignMedia(campaignId: string): CampaignMediaRow[] {
+  return getDb()
+    .prepare(
+      `SELECT id, campaign_id, position, kind, path, name, mime, size
+       FROM campaign_media
+       WHERE campaign_id = ?
+       ORDER BY position ASC, id ASC`,
+    )
+    .all(campaignId) as CampaignMediaRow[];
 }
 
 export interface RecipientRow {

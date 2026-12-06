@@ -89,7 +89,8 @@
       "messageOptionalHint": "Optional caption. {{count}} / 4096 characters",
       "attachment": "File",
       "attachmentHint": "Photo (JPG/PNG, 16 MB), video (MP4/MKV/AVI, 100 MB), or document (50 MB).",
-      "imageHint": "JPG or PNG, 16 MB max.",
+      "imageHint": "JPG or PNG, 16 MB per photo. Up to 10 photos: they are sent one after another, and the caption is added only to the first.",
+      "attachmentAdd": "Add images",
       "videoHint": "MP4, MKV, or AVI, 100 MB max.",
       "docHint": "PDF, Office, ZIP… 50 MB max.",
       "attachmentChoose": "Attach a file",
@@ -157,7 +158,8 @@
       "wrongMediaType": "This file does not match the selected type.",
       "startFailed": "Could not start the campaign.",
       "fileType": "This file type is not allowed.",
-      "fileTooLarge": "File is too large (max {{max}} MB for {{kind}})."
+      "fileTooLarge": "File is too large (max {{max}} MB for {{kind}}).",
+      "tooManyImages": "Up to {{max}} photos per campaign."
     },
     "mediaKind": {
       "image": "photo",
