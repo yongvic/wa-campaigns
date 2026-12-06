@@ -1,35 +1,50 @@
 import fs from 'node:fs';
-import { nanoid } from 'nanoid';
+import { config } from './config.js';
+import { getCampaign, isOptedOut, listCampaignMedia } from './campaigns.js';
 import {
   getDb,
-  listCampaignMedia,
   nowIso,
   recountCampaign,
   type CampaignMediaRow,
   type CampaignRow,
-  type CampaignStatus,
+  type PauseReason,
+  type RecipientErrorCode,
   type RecipientRow,
+  type RecipientStatus,
 } from './db.js';
-import { checkUser, sendMediaMessage, sendTextMessage } from './gowa.js';
-import { config } from './config.js';
-import {
-  assertAllowedUpload,
-  MAX_CAMPAIGN_IMAGES,
-  mimeForSend,
-  persistCampaignImage,
-  persistCampaignMedia,
-  removeCampaignMedia,
-  type MediaKind,
-} from './media.js';
+import { checkUser, GowaError, isWhatsAppReady, sendMediaMessage, sendTextMessage } from './gowa.js';
+import { waitForWake, wakeWorker } from './signals.js';
 
-let running = false;
-let wake: (() => void) | null = null;
+/** Pause between two photos sent to the same person. */
+export const IMAGE_SEND_GAP_MS = 800;
+/** A number check that fails for a passing reason is tried this many times in total. */
+export const MAX_CHECK_ATTEMPTS = 3;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+/** Waiting times of the loop. Tests shorten them. */
+export const workerTiming = {
+  idleMs: 30_000,
+  pausedPollMs: 15_000,
+  errorBackoffMs: 5_000,
+};
+
+type LoopState = 'stopped' | 'running' | 'stopping';
+let state: LoopState = 'stopped';
+let loopPromise: Promise<void> | null = null;
+let stopController = new AbortController();
+
+function stoppableSleep(ms: number): Promise<void> {
+  const signal = stopController.signal;
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise(resolve => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    signal.addEventListener('abort', done);
+  });
 }
-
-const IMAGE_SEND_GAP_MS = 800;
 
 function randomDelay(minMs: number, maxMs: number): number {
   const lo = Math.min(minMs, maxMs);
@@ -37,498 +52,354 @@ function randomDelay(minMs: number, maxMs: number): number {
   return lo + Math.floor(Math.random() * (hi - lo + 1));
 }
 
-function notify(): void {
-  if (wake) {
-    const fn = wake;
-    wake = null;
-    fn();
-  }
+function errorText(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  return text.slice(0, 500);
 }
 
-async function waitForWork(): Promise<void> {
-  await new Promise<void>(resolve => {
-    wake = resolve;
-  });
-}
+// ---------------------------------------------------------------------------------------------
+// State transitions. Each one is a compare-and-set on the current status, so a cancel or pause
+// made from the API at the same moment always wins over the worker.
 
-export function createCampaign(input: {
-  message: string;
-  phones: string[];
-  delayMinMs?: number;
-  delayMaxMs?: number;
-  media?: {
-    tmpPath: string;
-    originalName: string;
-    mime: string;
-    size: number;
-    kind: MediaKind;
-  };
-  images?: Array<{
-    tmpPath: string;
-    originalName: string;
-    mime: string;
-    size: number;
-  }>;
-}): CampaignRow {
-  const images = input.images ?? [];
-  if (images.length > 0 && input.media) {
-    throw Object.assign(new Error('Send either one file or several images'), { status: 400 });
-  }
-  if (images.length > MAX_CAMPAIGN_IMAGES) {
-    throw Object.assign(new Error(`Too many images (max ${MAX_CAMPAIGN_IMAGES})`), { status: 400 });
-  }
-  for (const image of images) {
-    const kind = assertAllowedUpload(image.originalName, image.mime, image.size);
-    if (kind !== 'image') {
-      throw Object.assign(new Error('Only photos can be attached together'), { status: 400 });
-    }
-  }
-
-  const message = input.message.trim();
-  if (!input.media && images.length === 0 && !message) {
-    throw Object.assign(new Error('Message or media is required'), { status: 400 });
-  }
-  if (message.length > 4096) throw Object.assign(new Error('Message too long'), { status: 400 });
-
-  const seen = new Set<string>();
-  const phones: string[] = [];
-  for (const raw of input.phones) {
-    const digits = String(raw).replace(/\D/g, '');
-    if (digits.length < 8 || seen.has(digits)) continue;
-    seen.add(digits);
-    phones.push(digits);
-  }
-  if (phones.length === 0) {
-    throw Object.assign(new Error('At least one valid phone number is required'), { status: 400 });
-  }
-
-  const id = nanoid(12);
-  const ts = nowIso();
-  const delayMin = input.delayMinMs ?? config.campaignDelayMinMs;
-  const delayMax = input.delayMaxMs ?? config.campaignDelayMaxMs;
-
-  if (images.length > 0) {
-    return createImageSetCampaign({
-      id,
-      message,
-      phones,
-      delayMin,
-      delayMax,
-      ts,
-      images,
-    });
-  }
-
-  const db = getDb();
-  let mediaPath: string | null = null;
-  if (input.media) {
-    mediaPath = persistCampaignMedia(id, input.media.tmpPath, input.media.originalName);
-  }
-
-  try {
-    const tx = db.transaction(() => {
-      db.prepare(
-        `INSERT INTO campaigns (
-          id, message, status, delay_min_ms, delay_max_ms,
-          total, sent, failed, skipped, pending,
-          created_at, updated_at,
-          media_kind, media_path, media_name, media_mime, media_size
-        ) VALUES (?, ?, 'queued', ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        message,
-        delayMin,
-        delayMax,
-        phones.length,
-        phones.length,
-        ts,
-        ts,
-        input.media?.kind ?? null,
-        mediaPath,
-        input.media?.originalName ?? null,
-        input.media?.mime ?? null,
-        input.media?.size ?? null,
-      );
-
-      const insert = db.prepare(
-        `INSERT INTO recipients (campaign_id, phone, status, created_at, updated_at)
-         VALUES (?, ?, 'pending', ?, ?)`,
-      );
-      for (const phone of phones) {
-        insert.run(id, phone, ts, ts);
-      }
-    });
-    tx();
-  } catch (err) {
-    if (input.media) removeCampaignMedia(id);
-    throw err;
-  }
-
-  kickWorker();
-  return getCampaign(id)!;
-}
-
-export type PublicCampaign = Omit<CampaignRow, 'media_path'> & {
-  has_media: boolean;
-  media_count: number;
-  media_names: string[];
-};
-
-export function toPublicCampaign(row: CampaignRow): PublicCampaign {
-  const { media_path, ...rest } = row;
-  const images = listCampaignMedia(row.id);
-  const mediaNames = images.length > 0 ? images.map(item => item.name) : rest.media_name ? [rest.media_name] : [];
-  return {
-    ...rest,
-    media_kind: images.length > 0 ? 'image' : (rest.media_kind ?? null),
-    media_name: mediaNames[0] ?? rest.media_name ?? null,
-    media_mime: rest.media_mime ?? null,
-    media_size: rest.media_size ?? null,
-    has_media: Boolean(media_path) || images.length > 0,
-    media_count: images.length > 0 ? images.length : media_path ? 1 : 0,
-    media_names: mediaNames,
-  };
-}
-
-function createImageSetCampaign(input: {
-  id: string;
-  message: string;
-  phones: string[];
-  delayMin: number;
-  delayMax: number;
-  ts: string;
-  images: Array<{
-    tmpPath: string;
-    originalName: string;
-    mime: string;
-    size: number;
-  }>;
-}): CampaignRow {
-  const stored: Array<{ path: string; name: string; mime: string; size: number }> = [];
-  try {
-    input.images.forEach((image, index) => {
-      stored.push({
-        path: persistCampaignImage(input.id, image.tmpPath, image.originalName, index),
-        name: image.originalName,
-        mime: image.mime,
-        size: image.size,
-      });
-    });
-
-    const first = stored[0];
-    if (!first) {
-      throw Object.assign(new Error('At least one image is required'), { status: 400 });
-    }
-    const db = getDb();
-    const tx = db.transaction(() => {
-      db.prepare(
-        `INSERT INTO campaigns (
-          id, message, status, delay_min_ms, delay_max_ms,
-          total, sent, failed, skipped, pending,
-          created_at, updated_at,
-          media_kind, media_path, media_name, media_mime, media_size
-        ) VALUES (?, ?, 'queued', ?, ?, ?, 0, 0, 0, ?, ?, ?, 'image', NULL, ?, ?, ?)`,
-      ).run(
-        input.id,
-        input.message,
-        input.delayMin,
-        input.delayMax,
-        input.phones.length,
-        input.phones.length,
-        input.ts,
-        input.ts,
-        first.name,
-        first.mime,
-        first.size,
-      );
-
-      const insertMedia = db.prepare(
-        `INSERT INTO campaign_media (campaign_id, position, kind, path, name, mime, size)
-         VALUES (?, ?, 'image', ?, ?, ?, ?)`,
-      );
-      stored.forEach((image, index) => {
-        insertMedia.run(input.id, index, image.path, image.name, image.mime, image.size);
-      });
-
-      const insert = db.prepare(
-        `INSERT INTO recipients (campaign_id, phone, status, created_at, updated_at)
-         VALUES (?, ?, 'pending', ?, ?)`,
-      );
-      for (const phone of input.phones) {
-        insert.run(input.id, phone, input.ts, input.ts);
-      }
-    });
-    tx();
-  } catch (err) {
-    removeCampaignMedia(input.id);
-    throw err;
-  }
-
-  kickWorker();
-  return getCampaign(input.id)!;
-}
-
-export function getCampaign(id: string): CampaignRow | undefined {
-  return getDb().prepare(`SELECT * FROM campaigns WHERE id = ?`).get(id) as CampaignRow | undefined;
-}
-
-export function listCampaigns(limit = 20): CampaignRow[] {
-  return getDb()
-    .prepare(`SELECT * FROM campaigns ORDER BY created_at DESC LIMIT ?`)
-    .all(limit) as CampaignRow[];
-}
-
-export function cancelCampaign(id: string): CampaignRow | undefined {
-  const campaign = getCampaign(id);
-  if (!campaign) return undefined;
-  if (['completed', 'cancelled', 'failed'].includes(campaign.status)) return campaign;
-
-  const ts = nowIso();
-  getDb()
-    .prepare(
-      `UPDATE campaigns SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?`,
-    )
-    .run(ts, ts, id);
-  getDb()
-    .prepare(
-      `UPDATE recipients SET status = 'failed', error = 'cancelled', updated_at = ?
-       WHERE campaign_id = ? AND status IN ('pending','checking','sending')`,
-    )
-    .run(ts, id);
-  recountCampaign(id);
-  return getCampaign(id);
-}
-
-function setCampaignStatus(id: string, status: CampaignStatus, error?: string): void {
-  const ts = nowIso();
-  if (status === 'running') {
-    getDb()
-      .prepare(
-        `UPDATE campaigns SET status = ?, started_at = COALESCE(started_at, ?), updated_at = ?, error = NULL WHERE id = ?`,
-      )
-      .run(status, ts, ts, id);
-  } else if (status === 'completed' || status === 'cancelled' || status === 'failed') {
-    getDb()
-      .prepare(
-        `UPDATE campaigns SET status = ?, finished_at = ?, updated_at = ?, error = ? WHERE id = ?`,
-      )
-      .run(status, ts, ts, error ?? null, id);
-  } else {
-    getDb()
-      .prepare(`UPDATE campaigns SET status = ?, updated_at = ?, error = ? WHERE id = ?`)
-      .run(status, ts, error ?? null, id);
-  }
-}
-
-function nextRecipient(campaignId: string): RecipientRow | undefined {
-  return getDb()
-    .prepare(
-      `SELECT * FROM recipients
-       WHERE campaign_id = ? AND status = 'pending'
-       ORDER BY id ASC LIMIT 1`,
-    )
-    .get(campaignId) as RecipientRow | undefined;
-}
-
-function updateRecipient(
-  id: number,
-  status: RecipientRow['status'],
-  error?: string,
-  sentAt?: string,
-): void {
-  getDb()
-    .prepare(
-      `UPDATE recipients SET status = ?, error = ?, sent_at = COALESCE(?, sent_at), updated_at = ? WHERE id = ?`,
-    )
-    .run(status, error ?? null, sentAt ?? null, nowIso(), id);
-}
-
-function pickActiveCampaign(): CampaignRow | undefined {
+/** The campaign the worker should look at: oldest active one, user-paused ones excepted. */
+export function pickCampaign(): CampaignRow | undefined {
   return getDb()
     .prepare(
       `SELECT * FROM campaigns
        WHERE status IN ('queued', 'running')
-       ORDER BY created_at ASC
+          OR (status = 'paused' AND pause_reason IN ('whatsapp_disconnected', 'daily_limit'))
+       ORDER BY created_at ASC, id ASC
        LIMIT 1`,
     )
     .get() as CampaignRow | undefined;
 }
 
-async function processOne(campaign: CampaignRow, recipient: RecipientRow): Promise<void> {
+function markRunning(id: string): void {
   const ts = nowIso();
-  updateRecipient(recipient.id, 'checking');
-  recountCampaign(campaign.id);
+  getDb()
+    .prepare(
+      `UPDATE campaigns SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?
+       WHERE id = ? AND status = 'queued'`,
+    )
+    .run(ts, ts, id);
+}
 
-  let onWhatsApp = false;
+function systemPause(id: string, reason: Exclude<PauseReason, 'user'>): void {
+  getDb()
+    .prepare(`UPDATE campaigns SET status = 'paused', pause_reason = ?, updated_at = ? WHERE id = ? AND status = 'running'`)
+    .run(reason, nowIso(), id);
+  console.log(`[worker] campaign ${id} paused: ${reason}`);
+}
+
+function systemResume(id: string, reason: Exclude<PauseReason, 'user'>): void {
+  getDb()
+    .prepare(
+      `UPDATE campaigns SET status = 'running', pause_reason = NULL, updated_at = ?
+       WHERE id = ? AND status = 'paused' AND pause_reason = ?`,
+    )
+    .run(nowIso(), id, reason);
+  console.log(`[worker] campaign ${id} resumed after ${reason}`);
+}
+
+function completeIfDone(id: string): void {
+  const db = getDb();
+  const ts = nowIso();
+  db.transaction(() => {
+    const open = db
+      .prepare(`SELECT 1 FROM recipients WHERE campaign_id = ? AND status IN ('pending', 'checking', 'sending') LIMIT 1`)
+      .get(id);
+    if (open) return;
+    recountCampaign(id, db);
+    db.prepare(
+      `UPDATE campaigns SET status = 'completed', pause_reason = NULL, finished_at = ?, updated_at = ?
+       WHERE id = ? AND status = 'running'`,
+    ).run(ts, ts, id);
+  })();
+}
+
+/** Takes the next pending recipient of a running campaign (pending → checking). */
+function claimNextRecipient(campaignId: string): RecipientRow | undefined {
+  return getDb()
+    .prepare(
+      `UPDATE recipients SET status = 'checking', updated_at = @ts
+       WHERE id = (SELECT id FROM recipients WHERE campaign_id = @id AND status = 'pending' ORDER BY id LIMIT 1)
+         AND EXISTS (SELECT 1 FROM campaigns WHERE id = @id AND status = 'running')
+       RETURNING *`,
+    )
+    .get({ id: campaignId, ts: nowIso() }) as RecipientRow | undefined;
+}
+
+/** checking → sending, only while the campaign still runs. */
+function startSending(recipientId: number, campaignId: string): boolean {
+  return (
+    getDb()
+      .prepare(
+        `UPDATE recipients SET status = 'sending', updated_at = ?
+         WHERE id = ? AND status = 'checking'
+           AND EXISTS (SELECT 1 FROM campaigns WHERE id = ? AND status = 'running')`,
+      )
+      .run(nowIso(), recipientId, campaignId).changes === 1
+  );
+}
+
+function finish(
+  recipient: RecipientRow,
+  from: RecipientStatus,
+  to: RecipientStatus,
+  fields: { errorCode?: RecipientErrorCode | null; error?: string | null; attempts?: number; sentAt?: string } = {},
+): boolean {
+  const changed =
+    getDb()
+      .prepare(
+        `UPDATE recipients
+         SET status = @to, error_code = @errorCode, error = @error, attempts = @attempts,
+             sent_at = COALESCE(@sentAt, sent_at), updated_at = @ts
+         WHERE id = @id AND status = @from`,
+      )
+      .run({
+        to,
+        from,
+        id: recipient.id,
+        errorCode: fields.errorCode ?? null,
+        error: fields.error ?? null,
+        attempts: fields.attempts ?? recipient.attempts,
+        sentAt: fields.sentAt ?? null,
+        ts: nowIso(),
+      }).changes === 1;
+  recountCampaign(recipient.campaign_id);
+  return changed;
+}
+
+/** Messages marked sent over the last 24 hours, for CAMPAIGN_DAILY_LIMIT. */
+export function sentInLast24h(): number {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  return (
+    getDb().prepare(`SELECT COUNT(*) AS n FROM recipients WHERE status = 'sent' AND sent_at > ?`).get(since) as {
+      n: number;
+    }
+  ).n;
+}
+
+function dailyLimitReached(): boolean {
+  return config.dailyLimit > 0 && sentInLast24h() >= config.dailyLimit;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One recipient
+
+type Outcome = 'done' | 'paused' | 'stopped';
+
+async function processRecipient(campaign: CampaignRow, recipient: RecipientRow): Promise<Outcome> {
+  if (isOptedOut(recipient.phone)) {
+    finish(recipient, 'checking', 'skipped', { errorCode: 'opted_out' });
+    return 'done';
+  }
+
+  let onWhatsApp: boolean;
   try {
     onWhatsApp = await checkUser(recipient.phone);
   } catch (err) {
-    updateRecipient(
-      recipient.id,
-      'failed',
-      err instanceof Error ? err.message : 'check failed',
-    );
-    recountCampaign(campaign.id);
-    return;
+    return handleCheckFailure(campaign, recipient, err);
   }
-
   if (!onWhatsApp) {
-    updateRecipient(recipient.id, 'skipped', 'not on WhatsApp');
-    recountCampaign(campaign.id);
-    return;
+    finish(recipient, 'checking', 'skipped', { errorCode: 'not_on_whatsapp' });
+    return 'done';
+  }
+  if (isOptedOut(recipient.phone)) {
+    finish(recipient, 'checking', 'skipped', { errorCode: 'opted_out' });
+    return 'done';
   }
 
-  updateRecipient(recipient.id, 'sending');
-  recountCampaign(campaign.id);
+  if (!startSending(recipient.id, campaign.id)) {
+    // Paused or cancelled during the check. Cancel already moved the recipient to 'cancelled';
+    // after a pause it goes back to the queue. Nothing was sent.
+    finish(recipient, 'checking', 'pending');
+    return 'stopped';
+  }
 
+  // Message and media are read again: they are what the campaign holds now.
+  const fresh = getCampaign(campaign.id) ?? campaign;
+  const media = listCampaignMedia(campaign.id);
+  const missing = media.find(m => !fs.existsSync(m.path));
+  if (missing) {
+    finish(recipient, 'sending', 'failed', {
+      errorCode: 'send_failed',
+      error: `Attachment missing on the server: ${missing.name}`,
+    });
+    return 'done';
+  }
+
+  const steps = sendSteps(recipient.phone, fresh, media);
+  let delivered = 0;
   try {
-    const images = listCampaignMedia(campaign.id);
-    if (images.length > 0) {
-      const finished = await sendCampaignImages(campaign, recipient.phone, images);
-      if (!finished) {
-        updateRecipient(recipient.id, 'failed', 'cancelled');
-        recountCampaign(campaign.id);
-        return;
-      }
-    } else if (campaign.media_kind && campaign.media_path) {
-      if (!fs.existsSync(campaign.media_path)) {
-        throw new Error('Campaign media file is missing');
-      }
-      const filename = campaign.media_name || 'media';
-      await sendMediaMessage({
-        kind: campaign.media_kind,
-        phone: recipient.phone,
-        filePath: campaign.media_path,
-        filename,
-        mime: mimeForSend(campaign.media_kind, filename, campaign.media_mime || ''),
-        caption: campaign.message,
-      });
-    } else {
-      await sendTextMessage(recipient.phone, campaign.message);
+    for (const [index, step] of steps.entries()) {
+      if (index > 0) await new Promise(resolve => setTimeout(resolve, IMAGE_SEND_GAP_MS));
+      await step();
+      delivered += 1;
     }
-    updateRecipient(recipient.id, 'sent', undefined, ts);
   } catch (err) {
-    updateRecipient(
-      recipient.id,
-      'failed',
-      err instanceof Error ? err.message : 'send failed',
-    );
+    return handleSendFailure(campaign, recipient, err, delivered, steps.length);
   }
-  recountCampaign(campaign.id);
+
+  finish(recipient, 'sending', 'sent', { sentAt: nowIso() });
+  return 'done';
 }
 
-async function sendCampaignImages(
-  campaign: CampaignRow,
+/**
+ * The WhatsApp messages one recipient receives, in order. With files, the text is either the
+ * caption of the first file, or its own message before or after all the files.
+ */
+export function sendSteps(
   phone: string,
-  images: CampaignMediaRow[],
-): Promise<boolean> {
-  for (let index = 0; index < images.length; index += 1) {
-    if (index > 0) {
-      const current = getCampaign(campaign.id);
-      if (!current || current.status === 'cancelled') return false;
-      await sleep(IMAGE_SEND_GAP_MS);
-      const afterGap = getCampaign(campaign.id);
-      if (!afterGap || afterGap.status === 'cancelled') return false;
-    }
-
-    const image = images[index];
-    if (!fs.existsSync(image.path)) {
-      throw new Error('Campaign media file is missing');
-    }
-    await sendMediaMessage({
-      kind: 'image',
+  campaign: Pick<CampaignRow, 'message' | 'text_position'>,
+  media: CampaignMediaRow[],
+): Array<() => Promise<void>> {
+  const text = campaign.message;
+  if (media.length === 0) return [() => sendTextMessage(phone, text)];
+  const withCaption = campaign.text_position === 'caption' && text !== '';
+  const files = media.map((item, index) => () =>
+    sendMediaMessage({
+      kind: item.kind,
       phone,
-      filePath: image.path,
-      filename: image.name || 'image',
-      mime: mimeForSend('image', image.name || 'image', image.mime || ''),
-      caption: index === 0 ? campaign.message : undefined,
+      filePath: item.path,
+      filename: item.name,
+      mime: item.mime || 'application/octet-stream',
+      caption: withCaption && index === 0 ? text : undefined,
+    }),
+  );
+  if (!text || withCaption) return files;
+  const textStep = () => sendTextMessage(phone, text);
+  return campaign.text_position === 'before' ? [textStep, ...files] : [...files, textStep];
+}
+
+async function handleCheckFailure(campaign: CampaignRow, recipient: RecipientRow, err: unknown): Promise<Outcome> {
+  // A check sends nothing, so it is always safe to try it again.
+  if (!(await isWhatsAppReady())) {
+    finish(recipient, 'checking', 'pending', { error: errorText(err) });
+    systemPause(campaign.id, 'whatsapp_disconnected');
+    return 'paused';
+  }
+  const attempts = recipient.attempts + 1;
+  const passing =
+    !(err instanceof GowaError) || err.status >= 500 || err.status === 408 || err.status === 429;
+  if (passing && attempts < MAX_CHECK_ATTEMPTS) {
+    finish(recipient, 'checking', 'pending', { attempts, error: errorText(err) });
+  } else {
+    finish(recipient, 'checking', 'failed', { attempts, errorCode: 'check_failed', error: errorText(err) });
+  }
+  return 'done';
+}
+
+async function handleSendFailure(
+  campaign: CampaignRow,
+  recipient: RecipientRow,
+  err: unknown,
+  delivered: number,
+  parts: number,
+): Promise<Outcome> {
+  // Never re-queued automatically: the message may have arrived even though the call failed.
+  // "Retry failures" lets the user decide for send_failed.
+  if (delivered > 0) {
+    finish(recipient, 'sending', 'failed', {
+      errorCode: 'partial',
+      error: `${delivered}/${parts} messages sent, then: ${errorText(err)}`,
+    });
+  } else if (err instanceof GowaError) {
+    finish(recipient, 'sending', 'failed', { errorCode: 'send_failed', error: errorText(err) });
+  } else {
+    finish(recipient, 'sending', 'failed', {
+      errorCode: 'send_uncertain',
+      error: `No answer from WhatsApp: delivery unknown (${errorText(err)})`,
     });
   }
-  return true;
+  if (!(await isWhatsAppReady())) {
+    systemPause(campaign.id, 'whatsapp_disconnected');
+    return 'paused';
+  }
+  return 'done';
 }
 
-async function workerLoop(): Promise<void> {
-  running = true;
-  try {
-    for (;;) {
-      const campaign = pickActiveCampaign();
-      if (!campaign) {
-        await waitForWork();
-        continue;
-      }
+// ---------------------------------------------------------------------------------------------
+// Loop
 
-      if (campaign.status === 'queued') {
-        setCampaignStatus(campaign.id, 'running');
-      }
+async function tick(): Promise<void> {
+  const campaign = pickCampaign();
+  if (!campaign) {
+    await waitForWake(workerTiming.idleMs);
+    return;
+  }
 
-      // Re-read in case cancelled between pick and process
-      const fresh = getCampaign(campaign.id);
-      if (!fresh || fresh.status === 'cancelled') {
-        continue;
-      }
-
-      const recipient = nextRecipient(campaign.id);
-      if (!recipient) {
-        recountCampaign(campaign.id);
-        const done = getCampaign(campaign.id);
-        if (done && done.status !== 'cancelled') {
-          setCampaignStatus(campaign.id, 'completed');
-        }
-        continue;
-      }
-
-      await processOne(fresh, recipient);
-
-      const after = getCampaign(campaign.id);
-      if (after && after.status === 'cancelled') continue;
-
-      const delay = randomDelay(fresh.delay_min_ms, fresh.delay_max_ms);
-      await sleep(delay);
+  if (campaign.status === 'paused') {
+    if (campaign.pause_reason === 'whatsapp_disconnected' && (await isWhatsAppReady())) {
+      systemResume(campaign.id, 'whatsapp_disconnected');
+    } else if (campaign.pause_reason === 'daily_limit' && !dailyLimitReached()) {
+      systemResume(campaign.id, 'daily_limit');
+    } else {
+      await waitForWake(workerTiming.pausedPollMs);
     }
-  } catch (err) {
-    console.error('[worker] fatal error', err);
-  } finally {
-    running = false;
+    return;
   }
+
+  if (campaign.status === 'queued') markRunning(campaign.id);
+
+  if (!(await isWhatsAppReady())) {
+    systemPause(campaign.id, 'whatsapp_disconnected');
+    return;
+  }
+  if (dailyLimitReached()) {
+    systemPause(campaign.id, 'daily_limit');
+    return;
+  }
+
+  const recipient = claimNextRecipient(campaign.id);
+  if (!recipient) {
+    completeIfDone(campaign.id);
+    return;
+  }
+  recountCampaign(campaign.id);
+
+  const outcome = await processRecipient(campaign, recipient);
+  if (outcome !== 'done') return;
+  await stoppableSleep(randomDelay(campaign.delay_min_ms, campaign.delay_max_ms));
 }
 
-export function kickWorker(): void {
-  notify();
-  if (!running) {
-    void workerLoop();
-  }
-}
-
-export function resumeInterruptedCampaigns(): void {
-  const ts = nowIso();
-  // Reset in-flight recipient rows so they can be retried after restart.
-  getDb()
-    .prepare(
-      `UPDATE recipients SET status = 'pending', error = NULL, updated_at = ?
-       WHERE status IN ('checking', 'sending')`,
-    )
-    .run(ts);
-
-  const interrupted = getDb()
-    .prepare(`SELECT id FROM campaigns WHERE status IN ('queued', 'running')`)
-    .all() as Array<{ id: string }>;
-
-  for (const row of interrupted) {
-    recountCampaign(row.id);
-    const campaign = getCampaign(row.id);
-    if (!campaign) continue;
-    if (campaign.pending === 0) {
-      setCampaignStatus(row.id, 'completed');
-    } else if (campaign.status === 'running') {
-      // Keep running; worker will pick it up.
-      getDb()
-        .prepare(`UPDATE campaigns SET updated_at = ? WHERE id = ?`)
-        .run(ts, row.id);
+async function loop(): Promise<void> {
+  while (state === 'running') {
+    try {
+      await tick();
+    } catch (err) {
+      // Never let one failure stop all sending: log, wait, carry on.
+      console.error('[worker] iteration failed', err);
+      await stoppableSleep(workerTiming.errorBackoffMs);
     }
   }
+}
 
-  if (interrupted.length > 0) {
-    console.log(`[worker] resuming ${interrupted.length} campaign(s)`);
-    kickWorker();
-  }
+export function startWorker(): void {
+  if (state !== 'stopped') return;
+  state = 'running';
+  stopController = new AbortController();
+  loopPromise = loop().finally(() => {
+    state = 'stopped';
+    loopPromise = null;
+  });
+}
+
+/**
+ * Lets the message being sent finish, then stops. Resolves when the loop has exited or after
+ * `timeoutMs`, whichever comes first.
+ */
+export async function stopWorker(timeoutMs = 190_000): Promise<void> {
+  if (!loopPromise) return;
+  state = 'stopping';
+  stopController.abort();
+  wakeWorker();
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    loopPromise,
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
 }

@@ -1,20 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;500;600;700&display=swap');
 
 :root {
-  font-family: 'Plus Jakarta Sans', system-ui, Avenir, Helvetica, Arial, sans-serif;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   line-height: 1.6;
   font-weight: 400;
 }
 
-html[lang='he'],
-html[dir='rtl'] {
-  font-family: 'Heebo', 'Rubik', 'Noto Sans Hebrew', 'Segoe UI', Arial, sans-serif;
-}
-
-html[lang='ar'] {
-  font-family: 'Noto Sans Arabic', 'Cairo', 'Tajawal', 'Segoe UI', Arial, sans-serif;
-}
 
 :root {
   color-scheme: light dark;
@@ -68,17 +58,18 @@ h3 {
 
 button:not(.btn-primary):not(.btn-secondary):not(.btn-danger):not(.btn-link):not(.btn-icon):not(.connect-btn):not(.toggle-visibility):not(.collapse-toggle) {
   border-radius: 8px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   padding: 0.6em 1.2em;
   font-size: 1em;
   font-weight: 500;
   font-family: inherit;
-  background-color: #1a1a1a;
+  color: var(--text-primary);
+  background-color: var(--bg-card);
   cursor: pointer;
-  transition: border-color 0.25s;
+  transition: border-color 0.2s;
 }
 button:not(.btn-primary):not(.btn-secondary):not(.btn-danger):not(.btn-link):not(.btn-icon):not(.connect-btn):not(.toggle-visibility):not(.collapse-toggle):hover {
-  border-color: #646cff;
+  border-color: var(--primary);
 }
 /* Visible keyboard focus — cross-browser and keyboard-only, so the ring guides Tab navigation
    without flashing on every mouse click. */
@@ -108,9 +99,7 @@ html {
   a:hover {
     color: var(--primary-hover, #1da851);
   }
-  :root:not([data-theme='dark']) button:not(.btn-primary):not(.btn-secondary):not(.btn-danger):not(.btn-link):not(.btn-icon):not(.connect-btn):not(.toggle-visibility):not(.collapse-toggle) {
-    background-color: #f9f9f9;
-  }
+
 }
 
 /* Global select/dropdown styling */

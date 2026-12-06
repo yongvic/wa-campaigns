@@ -1,144 +1,147 @@
 import fs from 'node:fs';
-import { Router } from 'express';
+import path from 'node:path';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
+import { nanoid } from 'nanoid';
 import { requireAuth } from '../auth.js';
-import { config } from '../config.js';
-import { assertAllowedUpload, MAX_CAMPAIGN_IMAGES, tmpRoot } from '../media.js';
 import {
   cancelCampaign,
   createCampaign,
-  getCampaign,
-  listCampaigns,
-  toPublicCampaign,
-} from '../worker.js';
+  deleteCampaign,
+  getPublicCampaign,
+  listPublicCampaigns,
+  listRecipients,
+  pauseCampaign,
+  recipientsCsv,
+  resumeCampaign,
+  retryFailures,
+} from '../campaigns.js';
+import { config } from '../config.js';
+import { badRequest } from '../errors.js';
+import { MAX_CAMPAIGN_IMAGES, tmpRoot } from '../media.js';
+import { pagination, readList } from './util.js';
 
 export const campaignsRouter = Router();
-
 campaignsRouter.use(requireAuth);
 
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, tmpRoot()),
+    // Random temp name: the original name is only kept as data, never used as a path.
     filename: (_req, file, cb) => {
-      const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-      cb(null, `${Date.now()}-${safe}`);
+      const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 10);
+      cb(null, `${nanoid(16)}${ext}`);
     },
   }),
-  limits: { fileSize: config.mediaMaxUploadBytes, files: MAX_CAMPAIGN_IMAGES },
+  limits: {
+    fileSize: config.mediaMaxUploadBytes,
+    files: MAX_CAMPAIGN_IMAGES,
+    fields: 20,
+    fieldSize: 2 * 1024 * 1024,
+  },
 });
 
-function unlinkQuiet(filePath?: string): void {
-  if (!filePath) return;
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    /* already moved or missing */
-  }
-}
-
-function parsePhones(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw.map(String);
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return [];
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) return parsed.map(String);
-    } catch {
-      /* fall through to split */
-    }
-    return trimmed.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
-  }
-  return [];
-}
-
-campaignsRouter.get('/', (_req, res) => {
-  res.json(listCampaigns().map(toPublicCampaign));
-});
-
-campaignsRouter.get('/:id', (req, res) => {
-  const campaign = getCampaign(req.params.id);
-  if (!campaign) {
-    res.status(404).json({ error: 'Campaign not found' });
-    return;
-  }
-  res.json(toPublicCampaign(campaign));
-});
-
-campaignsRouter.post('/', (req, res, next) => {
-  upload.array('media', MAX_CAMPAIGN_IMAGES)(req, res, err => {
+function receiveFiles(req: Request, res: Response, next: NextFunction): void {
+  upload.array('media', MAX_CAMPAIGN_IMAGES)(req, res, (err: unknown) => {
     if (!err) {
       next();
       return;
     }
     const code = (err as { code?: string }).code;
     if (code === 'LIMIT_FILE_SIZE') {
-      res.status(400).json({ error: 'File too large (max 100 MB)' });
-      return;
+      next(
+        badRequest('file_too_large', `File too large (max ${Math.round(config.mediaMaxUploadBytes / 1048576)} MB)`, {
+          maxMb: Math.round(config.mediaMaxUploadBytes / 1048576),
+        }),
+      );
+    } else if (code === 'LIMIT_FILE_COUNT' || code === 'LIMIT_UNEXPECTED_FILE') {
+      next(badRequest('too_many_files', `At most ${MAX_CAMPAIGN_IMAGES} photos per campaign`, { max: MAX_CAMPAIGN_IMAGES }));
+    } else if (code === 'LIMIT_FIELD_VALUE') {
+      next(badRequest('request_too_large', 'Too much data in the form'));
+    } else {
+      next(badRequest('upload_failed', 'Upload failed'));
     }
-    if (code === 'LIMIT_FILE_COUNT' || code === 'LIMIT_UNEXPECTED_FILE') {
-      res.status(400).json({ error: `Too many images (max ${MAX_CAMPAIGN_IMAGES})` });
-      return;
-    }
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Upload failed' });
   });
-}, (req, res) => {
-  const uploaded = Array.isArray(req.files) ? req.files : [];
+}
+
+/**
+ * Multer (busboy) reads the file name of a multipart part as latin1, while
+ * browsers send UTF-8: "café.jpg" arrives as "cafÃ©.jpg". Re-decode it, and keep
+ * the original if the bytes are not valid UTF-8.
+ */
+export function decodeUploadName(name: string): string {
+  const decoded = Buffer.from(name, 'latin1').toString('utf8');
+  return decoded.includes('�') ? name : decoded;
+}
+
+function unlinkQuiet(filePath: string): void {
   try {
-    const message = String(req.body?.message ?? '');
-    const phones = parsePhones(req.body?.phones);
-    const delayMinMs =
-      req.body?.delayMinMs != null && req.body.delayMinMs !== ''
-        ? Number(req.body.delayMinMs)
-        : undefined;
-    const delayMaxMs =
-      req.body?.delayMaxMs != null && req.body.delayMaxMs !== ''
-        ? Number(req.body.delayMaxMs)
-        : undefined;
-
-    let media: Parameters<typeof createCampaign>[0]['media'];
-    let images: Parameters<typeof createCampaign>[0]['images'];
-    if (uploaded.length === 1) {
-      const file = uploaded[0];
-      const kind = assertAllowedUpload(file.originalname, file.mimetype, file.size);
-      media = {
-        tmpPath: file.path,
-        originalName: file.originalname,
-        mime: file.mimetype,
-        size: file.size,
-        kind,
-      };
-    } else if (uploaded.length > 1) {
-      images = uploaded.map(file => {
-        const kind = assertAllowedUpload(file.originalname, file.mimetype, file.size);
-        if (kind !== 'image') {
-          throw Object.assign(new Error('Only photos can be attached together'), { status: 400 });
-        }
-        return {
-          tmpPath: file.path,
-          originalName: file.originalname,
-          mime: file.mimetype,
-          size: file.size,
-        };
-      });
-    }
-
-    const campaign = createCampaign({ message, phones, delayMinMs, delayMaxMs, media, images });
-    res.status(201).json(toPublicCampaign(campaign));
-  } catch (err) {
-    for (const file of uploaded) unlinkQuiet(file.path);
-    const status = (err as { status?: number }).status ?? 500;
-    res.status(status).json({
-      error: err instanceof Error ? err.message : 'Failed to create campaign',
-    });
+    fs.unlinkSync(filePath);
+  } catch {
+    /* already moved into the campaign folder, or never written */
   }
+}
+
+campaignsRouter.get('/', (req, res) => {
+  const { limit, offset } = pagination(req, 20, 100);
+  res.json(listPublicCampaigns(limit, offset));
+});
+
+campaignsRouter.post('/', receiveFiles, (req, res) => {
+  const files = Array.isArray(req.files) ? req.files : [];
+  try {
+    const campaign = createCampaign({
+      message: req.body?.message,
+      phones: readList(req.body?.phones),
+      files: files.map(f => ({ path: f.path, originalname: decodeUploadName(f.originalname), size: f.size })),
+      delayMinMs: req.body?.delayMinMs,
+      delayMaxMs: req.body?.delayMaxMs,
+      textPosition: req.body?.textPosition,
+    });
+    res.status(201).json(campaign);
+  } finally {
+    // Files that were accepted are already moved; this removes the rest.
+    for (const f of files) unlinkQuiet(f.path);
+  }
+});
+
+campaignsRouter.get('/:id', (req, res) => {
+  res.json(getPublicCampaign(req.params.id));
+});
+
+campaignsRouter.get('/:id/recipients', (req, res) => {
+  const { limit, offset } = pagination(req, 50, 500);
+  const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+  res.json(listRecipients(req.params.id, { status, limit, offset }));
+});
+
+campaignsRouter.get('/:id/recipients.csv', (req, res) => {
+  const csv = recipientsCsv(req.params.id);
+  const safeId = req.params.id.replace(/[^A-Za-z0-9_-]/g, '');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="campaign-${safeId}.csv"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(csv);
+});
+
+campaignsRouter.post('/:id/pause', (req, res) => {
+  res.json(pauseCampaign(req.params.id));
+});
+
+campaignsRouter.post('/:id/resume', (req, res) => {
+  res.json(resumeCampaign(req.params.id));
 });
 
 campaignsRouter.post('/:id/cancel', (req, res) => {
-  const campaign = cancelCampaign(req.params.id);
-  if (!campaign) {
-    res.status(404).json({ error: 'Campaign not found' });
-    return;
-  }
-  res.json(toPublicCampaign(campaign));
+  res.json(cancelCampaign(req.params.id));
 });
+
+campaignsRouter.post('/:id/retry', (req, res) => {
+  res.json(retryFailures(req.params.id));
+});
+
+campaignsRouter.delete('/:id', (req, res) => {
+  deleteCampaign(req.params.id);
+  res.status(204).end();
+});
+

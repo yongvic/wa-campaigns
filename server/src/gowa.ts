@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import { config } from './config.js';
 
+/** GOWA answered with an HTTP error: the request reached GOWA and was refused, nothing was sent. */
 export class GowaError extends Error {
   constructor(
     message: string,
@@ -27,7 +29,7 @@ interface GowaDevice {
   is_logged_in?: boolean;
 }
 
-// undefined = not resolved yet, null = legacy GOWA without device slots
+// undefined = not resolved yet, null = older GOWA without device slots
 let cachedDeviceId: string | null | undefined;
 let resolvingDeviceId: Promise<string | null> | null = null;
 
@@ -65,13 +67,7 @@ async function gowaFetch(pathname: string, init: GowaFetchInit = {}): Promise<Re
     if (deviceId) headers.set('X-Device-Id', deviceId);
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...requestInit, headers, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
+  return fetch(url, { ...requestInit, headers, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 async function gowaJsonOnce<T>(pathname: string, init?: GowaFetchInit): Promise<T> {
@@ -95,6 +91,8 @@ async function gowaJson<T>(pathname: string, init?: GowaFetchInit): Promise<T> {
   try {
     return await gowaJsonOnce<T>(pathname, init);
   } catch (err) {
+    // The device slot disappeared (GOWA reset): resolve it again and retry once. Safe for sends,
+    // because GOWA refused the first request before doing anything.
     const retryable =
       err instanceof GowaError &&
       init?.scoped !== false &&
@@ -119,61 +117,44 @@ function deviceKey(device: GowaDevice): string | undefined {
   return id ? String(id) : undefined;
 }
 
-function isLoggedInDevice(device: GowaDevice): boolean {
-  return device.state === 'logged_in' || device.is_logged_in === true;
-}
-
 async function listDevices(): Promise<GowaDevice[]> {
   const data = await gowaJson<{ results: unknown }>('/devices', { scoped: false });
   return parseDeviceList(data.results);
 }
 
-async function createDevice(id: string): Promise<string> {
-  const data = await gowaJson<{ results?: { id?: string; device_id?: string } }>('/devices', {
+async function createDevice(id: string): Promise<void> {
+  await gowaJson('/devices', {
     method: 'POST',
     scoped: false,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ device_id: id }),
   });
-  return data.results?.id || data.results?.device_id || id;
 }
 
-function pickExistingDevice(devices: GowaDevice[], preferred: string): string | undefined {
-  const preferredMatch = devices.find(d => deviceKey(d) === preferred);
-  if (preferredMatch) return deviceKey(preferredMatch);
-
-  const loggedIn = devices.find(isLoggedInDevice);
-  if (loggedIn) return deviceKey(loggedIn);
-
-  if (devices.length > 0) return deviceKey(devices[0]);
-  return undefined;
-}
-
+/**
+ * Uses exactly the configured device slot (GOWA_DEVICE_ID), creating it when missing. It never
+ * falls back to another slot: on a shared GOWA that would send from someone else's number.
+ */
 async function resolveDeviceId(): Promise<string | null> {
   const preferred = config.gowaDeviceId;
-
   let devices: GowaDevice[];
   try {
     devices = await listDevices();
   } catch (err) {
-    // Older GOWA builds without /devices still work as a single implicit device.
-    if (err instanceof GowaError && (err.status === 404 || err.status === 405)) {
-      return null;
-    }
+    // Older GOWA builds without /devices work as a single implicit device.
+    if (err instanceof GowaError && (err.status === 404 || err.status === 405)) return null;
     throw err;
   }
-
-  const existing = pickExistingDevice(devices, preferred);
-  if (existing) return existing;
+  if (devices.some(d => deviceKey(d) === preferred)) return preferred;
 
   try {
-    const created = await createDevice(preferred);
-    console.log(`[gowa] created WhatsApp device slot "${created}"`);
-    return created;
+    await createDevice(preferred);
+    console.log(`[gowa] created WhatsApp device slot "${preferred}"`);
+    return preferred;
   } catch (err) {
+    // Another request may have created it at the same moment.
     const again = await listDevices().catch(() => [] as GowaDevice[]);
-    const fallback = pickExistingDevice(again, preferred) ?? deviceKey(again[0] ?? {});
-    if (fallback) return fallback;
+    if (again.some(d => deviceKey(d) === preferred)) return preferred;
     throw err;
   }
 }
@@ -206,18 +187,27 @@ export interface GowaLogin {
 }
 
 export async function getStatus(): Promise<GowaStatus> {
-  const data = await gowaJson<{ results: GowaStatus }>('/app/status');
+  const data = await gowaJson<{ results: GowaStatus }>('/app/status', { timeoutMs: 10_000 });
   return data.results;
+}
+
+/** True only when GOWA answers and the WhatsApp account is logged in. Never throws. */
+export async function isWhatsAppReady(): Promise<boolean> {
+  try {
+    const status = await getStatus();
+    return Boolean(status?.is_logged_in);
+  } catch {
+    return false;
+  }
 }
 
 export async function getLoginQr(): Promise<GowaLogin> {
   const load = async (): Promise<GowaLogin> => {
     const deviceId = await ensureDeviceId();
     if (deviceId) {
-      const data = await gowaJson<{ results: GowaLogin }>(
-        `/devices/${encodeURIComponent(deviceId)}/login`,
-        { scoped: false },
-      );
+      const data = await gowaJson<{ results: GowaLogin }>(`/devices/${encodeURIComponent(deviceId)}/login`, {
+        scoped: false,
+      });
       return data.results;
     }
     const data = await gowaJson<{ results: GowaLogin }>('/app/login');
@@ -228,8 +218,7 @@ export async function getLoginQr(): Promise<GowaLogin> {
     return await load();
   } catch (err) {
     const missing =
-      err instanceof GowaError &&
-      (err.code === 'DEVICE_NOT_FOUND' || /device .*not found/i.test(err.message));
+      err instanceof GowaError && (err.code === 'DEVICE_NOT_FOUND' || /device .*not found/i.test(err.message));
     if (!missing) throw err;
     cachedDeviceId = undefined;
     return load();
@@ -240,15 +229,10 @@ export async function logoutDevice(): Promise<void> {
   const deviceId = await ensureDeviceId();
   if (deviceId) {
     try {
-      await gowaJson(`/devices/${encodeURIComponent(deviceId)}/logout`, {
-        method: 'POST',
-        scoped: false,
-      });
+      await gowaJson(`/devices/${encodeURIComponent(deviceId)}/logout`, { method: 'POST', scoped: false });
       return;
     } catch (err) {
-      if (!(err instanceof GowaError && (err.status === 404 || err.status === 405))) {
-        throw err;
-      }
+      if (!(err instanceof GowaError && (err.status === 404 || err.status === 405))) throw err;
     }
   }
   await gowaJson('/app/logout');
@@ -263,65 +247,18 @@ export async function checkUser(phone: string, timeoutMs = 20_000): Promise<bool
   return Boolean(data.results?.is_on_whatsapp);
 }
 
-export interface PhoneCheckResult {
-  onWhatsApp: string[];
-  notOnWhatsApp: string[];
-  failed: Array<{ phone: string; error: string }>;
-}
-
-export async function checkUsers(phones: string[], concurrency = 6): Promise<PhoneCheckResult> {
-  const seen = new Set<string>();
-  const unique: string[] = [];
-  for (const raw of phones) {
-    const digits = String(raw).replace(/\D/g, '');
-    if (digits.length < 8 || seen.has(digits)) continue;
-    seen.add(digits);
-    unique.push(digits);
-  }
-
-  const onWhatsApp: string[] = [];
-  const notOnWhatsApp: string[] = [];
-  const failed: Array<{ phone: string; error: string }> = [];
-
-  let index = 0;
-  const workers = Array.from({ length: Math.min(concurrency, unique.length) }, async () => {
-    while (index < unique.length) {
-      const phone = unique[index++];
-      try {
-        if (await checkUser(phone)) onWhatsApp.push(phone);
-        else notOnWhatsApp.push(phone);
-      } catch (err) {
-        failed.push({
-          phone,
-          error: err instanceof Error ? err.message : 'check failed',
-        });
-      }
-    }
-  });
-  await Promise.all(workers);
-
-  return { onWhatsApp, notOnWhatsApp, failed };
-}
-
 export interface WaContact {
   phone: string;
   name: string;
 }
 
-function jidToPhone(jid: string): string | null {
-  const value = String(jid || '');
-  if (!value || value.includes('@g.us') || value.includes('@broadcast') || value.endsWith('@lid')) {
-    return null;
-  }
-  const user = value.split('@')[0] || '';
-  const digits = user.replace(/\D/g, '');
-  if (digits.length < 8) return null;
-  return digits;
+export interface WaContactList {
+  contacts: WaContact[];
+  /** Contacts WhatsApp only exposes by a private id (@lid): no phone number to send to. */
+  hidden: number;
 }
 
-export async function listContacts(): Promise<WaContact[]> {
-  const data = await gowaJson<{ results?: unknown }>('/user/my/contacts', { timeoutMs: 60_000 });
-  const results = data.results;
+export function parseContacts(results: unknown): WaContactList {
   let rows: unknown[] = [];
   if (Array.isArray(results)) {
     rows = results;
@@ -331,31 +268,35 @@ export async function listContacts(): Promise<WaContact[]> {
 
   const seen = new Set<string>();
   const contacts: WaContact[] = [];
+  let hidden = 0;
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const item = row as { jid?: string; id?: string; name?: string; notify?: string };
-    const phone = jidToPhone(item.jid || item.id || '');
-    if (!phone || seen.has(phone)) continue;
-    seen.add(phone);
-    contacts.push({
-      phone,
-      name: String(item.name || item.notify || '').trim() || phone,
-    });
+    const jid = String(item.jid || item.id || '');
+    if (!jid || jid.includes('@g.us') || jid.includes('@broadcast') || jid.includes('@newsletter')) continue;
+    if (jid.endsWith('@lid')) {
+      hidden += 1;
+      continue;
+    }
+    const digits = (jid.split('@')[0] || '').split(':')[0].replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15 || seen.has(digits)) continue;
+    seen.add(digits);
+    contacts.push({ phone: digits, name: String(item.name || item.notify || '').trim() || `+${digits}` });
   }
-
   contacts.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-  return contacts;
+  return { contacts, hidden };
+}
+
+export async function listContacts(): Promise<WaContactList> {
+  const data = await gowaJson<{ results?: unknown }>('/user/my/contacts', { timeoutMs: 60_000 });
+  return parseContacts(data.results);
 }
 
 export async function sendTextMessage(phone: string, message: string): Promise<void> {
-  const digits = phone.replace(/\D/g, '');
   await gowaJson('/send/message', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      phone: `${digits}@s.whatsapp.net`,
-      message,
-    }),
+    body: JSON.stringify({ phone: `${phone.replace(/\D/g, '')}@s.whatsapp.net`, message }),
   });
 }
 
@@ -367,63 +308,58 @@ export async function sendMediaMessage(opts: {
   mime: string;
   caption?: string;
 }): Promise<void> {
-  const fs = await import('node:fs/promises');
-  const digits = opts.phone.replace(/\D/g, '');
-  const bytes = await fs.readFile(opts.filePath);
-  const file = new File([new Uint8Array(bytes)], opts.filename, { type: opts.mime });
+  // The file is streamed from disk instead of being loaded in memory for every recipient.
+  const blob = await fs.openAsBlob(opts.filePath, { type: opts.mime });
   const form = new FormData();
-  form.set('phone', `${digits}@s.whatsapp.net`);
+  form.set('phone', `${opts.phone.replace(/\D/g, '')}@s.whatsapp.net`);
   const caption = opts.caption?.trim();
   if (caption) form.set('caption', caption);
 
   let pathname = '/send/file';
   if (opts.kind === 'image') {
     pathname = '/send/image';
-    form.set('image', file);
+    form.set('image', blob, opts.filename);
     form.set('compress', 'true');
   } else if (opts.kind === 'video') {
     pathname = '/send/video';
-    form.set('video', file);
+    form.set('video', blob, opts.filename);
   } else {
-    form.set('file', file);
+    form.set('file', blob, opts.filename);
   }
 
   await gowaJson(pathname, { method: 'POST', body: form, timeoutMs: 180_000 });
 }
 
-export async function fetchGowaBinary(absoluteOrPath: string): Promise<{
-  buffer: Buffer;
-  contentType: string;
-}> {
-  let url = absoluteOrPath;
-  if (absoluteOrPath.startsWith('http://') || absoluteOrPath.startsWith('https://')) {
-    try {
-      const parsed = new URL(absoluteOrPath);
-      const base = new URL(config.gowaBaseUrl);
-      // Rewrite host to internal GOWA URL so we never hit a public/localhost address from Docker.
-      url = `${base.origin}${parsed.pathname}${parsed.search}`;
-    } catch {
-      url = absoluteOrPath;
-    }
-  } else {
-    url = `${config.gowaBaseUrl}${absoluteOrPath.startsWith('/') ? absoluteOrPath : `/${absoluteOrPath}`}`;
+/** Fetches a GOWA asset (the login QR image). Absolute links are re-pointed at the internal GOWA. */
+export async function fetchGowaBinary(absoluteOrPath: string): Promise<{ buffer: Buffer; contentType: string }> {
+  let pathAndQuery = absoluteOrPath;
+  if (/^https?:\/\//i.test(absoluteOrPath)) {
+    const parsed = new URL(absoluteOrPath);
+    pathAndQuery = `${parsed.pathname}${parsed.search}`;
+  } else if (!absoluteOrPath.startsWith('/')) {
+    pathAndQuery = `/${absoluteOrPath}`;
   }
-
-  const headers = new Headers(authHeader());
-  const res = await fetch(url, { headers });
-  if (!res.ok) {
-    throw new GowaError(`Failed to fetch GOWA asset (${res.status})`, res.status);
-  }
+  const res = await fetch(`${config.gowaBaseUrl}${pathAndQuery}`, {
+    headers: new Headers(authHeader()),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new GowaError(`Failed to fetch GOWA asset (${res.status})`, res.status);
   const contentType = res.headers.get('content-type') || 'application/octet-stream';
-  const buffer = Buffer.from(await res.arrayBuffer());
-  return { buffer, contentType };
+  if (!contentType.startsWith('image/')) throw new GowaError('GOWA asset is not an image', 502);
+  return { buffer: Buffer.from(await res.arrayBuffer()), contentType };
 }
 
 export async function pingGowa(): Promise<boolean> {
   try {
-    const res = await gowaFetch('/health', { scoped: false });
+    const res = await gowaFetch('/health', { scoped: false, timeoutMs: 5_000 });
     return res.ok;
   } catch {
     return false;
   }
+}
+
+/** Test hook: forget the resolved device slot. */
+export function resetGowaDeviceCache(): void {
+  cachedDeviceId = undefined;
+  resolvingDeviceId = null;
 }

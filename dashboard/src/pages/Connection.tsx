@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
-import { Loader2, RefreshCw, LogOut, CheckCircle2, XCircle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, Loader2, LogOut, RefreshCw, XCircle } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
+import { useToast } from '../components/Toast';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useWhatsAppStatus } from '../hooks/useSettings';
 import { whatsappApi } from '../services/api';
+import { errorMessage } from '../utils/format';
 import './Connection.css';
 
 export function Connection() {
   const { t } = useTranslation();
   useDocumentTitle(t('connection.title'));
-
-  const statusQuery = useQuery({
-    queryKey: ['whatsapp-status'],
-    queryFn: () => whatsappApi.status(),
-    refetchInterval: 3000,
-  });
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const statusQuery = useWhatsAppStatus(3000);
 
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState('');
@@ -23,6 +23,8 @@ export function Connection() {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const loggedIn = Boolean(statusQuery.data?.is_logged_in);
+  const unavailable = statusQuery.isError;
+  const hasStatus = Boolean(statusQuery.data);
 
   const loadQr = useCallback(async () => {
     setQrLoading(true);
@@ -31,7 +33,7 @@ export function Connection() {
       const data = await whatsappApi.qr();
       setQrUrl(data.qrImageUrl);
     } catch (err) {
-      setQrError(err instanceof Error ? err.message : t('connection.qrError'));
+      setQrError(errorMessage(t, err));
       setQrUrl(null);
     } finally {
       setQrLoading(false);
@@ -39,28 +41,32 @@ export function Connection() {
   }, [t]);
 
   useEffect(() => {
-    if (loggedIn) {
+    if (loggedIn || unavailable || !hasStatus) {
       setQrUrl(null);
       return;
     }
     void loadQr();
+    // A WhatsApp QR code expires after about 20 seconds.
     const timer = setInterval(() => void loadQr(), 25_000);
     return () => clearInterval(timer);
-  }, [loggedIn, loadQr]);
+  }, [loggedIn, unavailable, hasStatus, loadQr]);
 
   const handleLogout = async () => {
+    if (!window.confirm(t('connection.logoutConfirm'))) return;
     setLoggingOut(true);
     try {
       await whatsappApi.logout();
-      await statusQuery.refetch();
-      await loadQr();
+      toast.success(t('connection.logoutDone'));
+      await queryClient.invalidateQueries({ queryKey: ['whatsapp-status'] });
+    } catch (err) {
+      toast.error(errorMessage(t, err));
     } finally {
       setLoggingOut(false);
     }
   };
 
   const statusText = (() => {
-    if (statusQuery.isError) return t('connection.statusDisconnected');
+    if (unavailable) return t('connection.statusUnavailable');
     if (!statusQuery.data) return t('common.loading');
     if (statusQuery.data.is_logged_in) return t('connection.statusConnected');
     if (statusQuery.data.is_connected) return t('connection.statusPartial');
@@ -71,65 +77,51 @@ export function Connection() {
     <div className="campaign-product-page sessions-page">
       <PageHeader title={t('connection.title')} subtitle={t('connection.subtitle')} />
 
-      <div className="session-card" style={{ maxWidth: 480, margin: '0 auto' }}>
-        <div className="session-status-row" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+      <div className="session-card connection-card">
+        <div className="connection-status" role="status">
           {loggedIn ? (
-            <CheckCircle2 color="var(--primary)" size={22} />
+            <CheckCircle2 color="var(--primary)" size={22} aria-hidden="true" />
           ) : (
-            <XCircle color="var(--text-secondary)" size={22} />
+            <XCircle color="var(--text-secondary)" size={22} aria-hidden="true" />
           )}
           <div>
             <strong>{loggedIn ? t('common.connected') : t('common.disconnected')}</strong>
-            <p style={{ margin: '4px 0 0', color: 'var(--text-secondary)' }}>{statusText}</p>
-            {statusQuery.data?.jid && (
-              <p style={{ margin: '4px 0 0', fontSize: 13 }}>
-                {t('connection.jid')}: {statusQuery.data.jid.replace('@s.whatsapp.net', '')}
-              </p>
-            )}
+            <p className="hint">{statusText}</p>
           </div>
         </div>
 
-        {!loggedIn && (
-          <div style={{ marginTop: 24, textAlign: 'center' }}>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: 12 }}>{t('connection.qrHint')}</p>
+        {!loggedIn && !unavailable && statusQuery.data && (
+          <div className="connection-qr">
+            <p className="hint">{t('connection.qrHint')}</p>
             {qrLoading && !qrUrl && (
-              <div style={{ padding: 40 }}>
-                <Loader2 className="animate-spin" size={28} />
+              <div className="connection-qr__loading">
+                <Loader2 className="animate-spin" size={28} aria-hidden="true" />
                 <p>{t('connection.loadingQr')}</p>
               </div>
             )}
             {qrError && <p className="error-text">{qrError}</p>}
-            {qrUrl && (
-              <img
-                src={qrUrl}
-                alt="WhatsApp QR"
-                style={{
-                  width: 260,
-                  height: 260,
-                  objectFit: 'contain',
-                  background: '#fff',
-                  borderRadius: 12,
-                  padding: 8,
-                }}
-              />
-            )}
-            <div style={{ marginTop: 16 }}>
+            {qrUrl && <img src={qrUrl} alt="WhatsApp QR code" className="connection-qr__image" />}
+            <div>
               <button type="button" className="btn-secondary" onClick={() => void loadQr()} disabled={qrLoading}>
-                <RefreshCw size={16} /> {t('connection.refreshQr')}
+                <RefreshCw size={16} aria-hidden="true" /> {t('connection.refreshQr')}
               </button>
             </div>
           </div>
         )}
 
+        {unavailable && (
+          <div className="connection-qr">
+            <button type="button" className="btn-secondary" onClick={() => void statusQuery.refetch()}>
+              <RefreshCw size={16} aria-hidden="true" /> {t('common.retry')}
+            </button>
+          </div>
+        )}
+
         {loggedIn && (
-          <div style={{ marginTop: 24 }}>
-            <button
-              type="button"
-              className="btn-danger"
-              onClick={() => void handleLogout()}
-              disabled={loggingOut}
-            >
-              <LogOut size={16} /> {t('connection.logout')}
+          <div className="connection-actions">
+            <button type="button" className="btn-danger" onClick={() => void handleLogout()} disabled={loggingOut}>
+              {loggingOut ? <Loader2 className="animate-spin" size={16} aria-hidden="true" /> : <LogOut size={16} aria-hidden="true" />}
+              {t('connection.logout')}
             </button>
           </div>
         )}

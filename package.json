@@ -1,6 +1,6 @@
 {
   "name": "wa-campaigns",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "WhatsApp campaign dashboard with GOWA backend",
   "workspaces": [
@@ -12,12 +12,21 @@
     "build": "npm run build -w dashboard && npm run build -w server",
     "start": "npm run start -w server",
     "dashboard:dev": "npm run dev -w dashboard",
-    "server:dev": "npm run dev -w server"
+    "server:dev": "npm run dev -w server",
+    "lint": "eslint .",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w dashboard",
+    "test": "npm test -w server",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build"
   },
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
-    "concurrently": "^9.2.1"
+    "@eslint/js": "^9.39.5",
+    "concurrently": "^9.2.1",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "typescript-eslint": "^8.74.0"
   }
 }

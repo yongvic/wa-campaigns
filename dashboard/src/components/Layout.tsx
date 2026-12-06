@@ -12,12 +12,13 @@ import {
   ChevronRight,
   Languages,
   Megaphone,
+  Ban,
   MoreHorizontal,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { languageOptions, resolveSupportedLanguage, type SupportedLanguage } from '../i18n';
-import { healthApi } from '../services/api';
+import { useSettings } from '../hooks/useSettings';
 import './Layout.css';
 
 interface LayoutProps {
@@ -26,6 +27,7 @@ interface LayoutProps {
 
 const navItems = [
   { to: '/campaigns', icon: Megaphone, key: 'campaigns' as const },
+  { to: '/exclusions', icon: Ban, key: 'exclusions' as const },
   { to: '/connection', icon: Smartphone, key: 'connection' as const },
 ] as const;
 
@@ -33,6 +35,7 @@ const themeIcons = { light: Sun, dark: Moon, system: Monitor };
 
 function pathToNavKey(pathname: string): (typeof navItems)[number]['key'] {
   if (pathname.startsWith('/connection')) return 'connection';
+  if (pathname.startsWith('/exclusions')) return 'exclusions';
   return 'campaigns';
 }
 
@@ -50,7 +53,8 @@ export function Layout({ onLogout }: LayoutProps) {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
-  const [version, setVersion] = useState(__APP_VERSION__);
+  const settingsQuery = useSettings();
+  const version = settingsQuery.data?.version ?? __APP_VERSION__;
   const [isLanguageMenuOpen, setIsLanguageMenuOpen] = useState(false);
   const [isAppearanceMenuOpen, setIsAppearanceMenuOpen] = useState(false);
   const languageMenuRef = useRef<HTMLDivElement>(null);
@@ -64,19 +68,6 @@ export function Layout({ onLogout }: LayoutProps) {
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    healthApi
-      .check()
-      .then(info => {
-        if (active && info?.version) setVersion(info.version);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
   }, []);
 
   useEffect(() => {

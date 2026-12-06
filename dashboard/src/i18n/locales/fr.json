@@ -8,6 +8,7 @@
     "submit": "Envoyer",
     "back": "Retour",
     "next": "Suivant",
+    "previous": "Précédent",
     "expand": "Déplier",
     "collapse": "Replier",
     "logout": "Déconnexion",
@@ -17,11 +18,14 @@
     "username": "Identifiant",
     "password": "Mot de passe",
     "accountMenu": "Compte",
-    "offlineBanner": "Pas d’internet. L’envoi reprendra une fois reconnecté.",
+    "offlineBanner": "Cet appareil n’a plus internet. Les campagnes continuent sur le serveur ; l’affichage se mettra à jour au retour du réseau.",
     "showPassword": "Afficher le mot de passe",
     "hidePassword": "Masquer le mot de passe",
     "connected": "Connecté",
-    "disconnected": "Déconnecté"
+    "disconnected": "Déconnecté",
+    "search": "Rechercher",
+    "pageOf": "Page {{page}} sur {{pages}}",
+    "loadError": "Impossible de charger les données."
   },
   "theme": {
     "light": "Clair",
@@ -34,6 +38,7 @@
   },
   "nav": {
     "campaigns": "Campagnes",
+    "exclusions": "Exclusions",
     "connection": "Connexion"
   },
   "login": {
@@ -52,24 +57,124 @@
     "statusConnected": "WhatsApp est connecté et prêt à envoyer.",
     "statusDisconnected": "Non connecté. Scannez le QR code ci-dessous.",
     "statusPartial": "Connecté aux serveurs WhatsApp, mais pas encore authentifié.",
-    "jid": "Compte",
+    "statusUnavailable": "Le service WhatsApp (GOWA) ne répond pas. Vérifiez qu’il est démarré.",
     "refreshQr": "Rafraîchir le QR",
     "logout": "Déconnecter WhatsApp",
+    "logoutConfirm": "Déconnecter ce numéro WhatsApp ? Les campagnes en cours se mettront en pause et reprendront après une nouvelle connexion.",
+    "logoutDone": "WhatsApp déconnecté.",
     "loadingQr": "Chargement du QR…",
     "qrError": "Impossible de charger le QR code.",
     "qrHint": "WhatsApp → Appareils connectés → Connecter un appareil"
   },
   "campaigns": {
     "title": "Campagnes",
-    "subtitle": "Vérifiez les numéros, chargez vos contacts, puis envoyez un texte, une photo, une vidéo ou un document.",
+    "subtitle": "Historique de vos envois. Les campagnes partent l’une après l’autre, dans l’ordre de création.",
+    "new": "Nouvelle campagne",
+    "empty": "Aucune campagne pour l’instant.",
+    "emptyDesc": "Créez votre première campagne : collez des numéros, écrivez le message, lancez.",
+    "createdAt": "Créée le {{date}}",
+    "noText": "(sans texte)",
+    "attachments_one": "{{count}} pièce jointe",
+    "attachments_other": "{{count}} pièces jointes",
+    "progressLabel": "Progression de la campagne",
+    "progressValue": "{{done}} / {{total}} traités",
+    "queuePosition_one": "En file : {{count}} campagne passe avant",
+    "queuePosition_other": "En file : {{count}} campagnes passent avant",
+    "queueNext": "En file : part dès que possible",
+    "status": {
+      "queued": "En attente",
+      "running": "En cours",
+      "paused": "En pause",
+      "completed": "Terminée",
+      "cancelled": "Annulée"
+    },
+    "pauseReason": {
+      "user": "Mise en pause par vous.",
+      "whatsapp_disconnected": "WhatsApp est déconnecté. L’envoi reprendra tout seul après reconnexion.",
+      "daily_limit": "Limite d’envois sur 24 h atteinte. L’envoi reprendra tout seul plus tard."
+    },
+    "counts": {
+      "total": "Total",
+      "sent": "Envoyés",
+      "failed": "Échoués",
+      "skipped": "Ignorés",
+      "cancelled": "Annulés",
+      "pending": "Restants"
+    }
+  },
+  "detail": {
+    "title": "Campagne",
+    "back": "Toutes les campagnes",
+    "notFound": "Cette campagne n’existe pas ou a été supprimée.",
+    "message": "Message",
+    "media": "Pièces jointes",
+    "delays": "Pause entre deux numéros : {{min}} à {{max}} s",
+    "startedAt": "Démarrée le {{date}}",
+    "finishedAt": "Terminée le {{date}}",
+    "recipients": "Destinataires",
+    "exportCsv": "Exporter en CSV",
+    "phone": "Numéro",
+    "state": "État",
+    "reason": "Détail",
+    "noRecipients": "Aucun destinataire dans ce filtre.",
+    "filters": {
+      "all": "Tous",
+      "pending": "Restants",
+      "sent": "Envoyés",
+      "failed": "Échoués",
+      "skipped": "Ignorés",
+      "cancelled": "Annulés"
+    },
+    "actions": {
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "cancel": "Annuler la campagne",
+      "retry_one": "Renvoyer {{count}} échec",
+      "retry_other": "Renvoyer {{count}} échecs",
+      "delete": "Supprimer"
+    },
+    "confirm": {
+      "cancel": "Annuler cette campagne ? Les numéros restants ne recevront rien. Cette action est définitive.",
+      "delete": "Supprimer cette campagne, ses destinataires et ses fichiers ? Cette action est définitive.",
+      "retry": "Renvoyer le message aux numéros en échec ?"
+    },
+    "done": {
+      "pause": "Campagne en pause.",
+      "resume": "Campagne relancée.",
+      "cancel": "Campagne annulée.",
+      "retry": "Les échecs vont être renvoyés.",
+      "delete": "Campagne supprimée."
+    },
+    "order": "Ordre : {{order}}"
+  },
+  "recipientStatus": {
+    "pending": "En attente",
+    "checking": "Vérification",
+    "sending": "Envoi…",
+    "sent": "Envoyé",
+    "failed": "Échec",
+    "skipped": "Ignoré",
+    "cancelled": "Annulé"
+  },
+  "recipientError": {
+    "not_on_whatsapp": "Pas sur WhatsApp",
+    "opted_out": "Dans la liste d’exclusion",
+    "check_failed": "Vérification impossible (peut être renvoyé)",
+    "send_failed": "Envoi refusé (peut être renvoyé)",
+    "send_uncertain": "Résultat inconnu : non renvoyé pour éviter un doublon",
+    "interrupted": "Envoi interrompu par un redémarrage : non renvoyé pour éviter un doublon",
+    "partial": "Envoyé en partie : non renvoyé pour éviter un doublon"
+  },
+  "wizard": {
+    "title": "Nouvelle campagne",
+    "subtitle": "Destinataires, message, puis lancement. Rien ne part avant la dernière étape.",
     "stepsLabel": "Étapes",
     "steps": {
       "1": "Destinataires",
       "2": "Message",
-      "3": "Envoi"
+      "3": "Lancement"
     },
-    "noConnectionTitle": "WhatsApp n’est pas connecté",
-    "noConnectionDesc": "Connectez d’abord votre numéro avant de lancer une campagne.",
+    "notConnected": "WhatsApp n’est pas connecté. Vous pouvez préparer la campagne : elle attendra la connexion pour partir.",
     "goToConnection": "Ouvrir la connexion",
     "source": {
       "paste": "Coller des numéros",
@@ -78,93 +183,160 @@
     },
     "fields": {
       "numbers": "Numéros de téléphone",
-      "numbersPlaceholder": "Un numéro par ligne\nExemple :\n33612345678\n33698765432",
-      "numbersHint": "Format international, chiffres seuls. Les numéros sont vérifiés sur WhatsApp avant de continuer.",
-      "fileHint": "CSV ou TXT. La première colonne doit contenir les numéros.",
+      "numbersPlaceholder": "Un numéro par ligne, par exemple :\n+228 90 12 34 56\n0033612345678",
+      "numbersHintCountry": "Numéros sans indicatif lus comme {{country}}. Pour un autre pays, commencez par + ou 00.",
+      "numbersHintNoCountry": "Format international obligatoire : commencez par + ou 00, ou par l’indicatif du pays.",
+      "fileHint": "CSV ou TXT. Les numéros doivent être dans la première colonne.",
       "contactSearch": "Rechercher un contact",
       "message": "Votre message",
       "messagePlaceholder": "Écrivez le message que tout le monde recevra…",
-      "captionPlaceholder": "Légende (optionnel)…",
-      "messageHint": "{{count}} / 4096 caractères",
-      "messageOptionalHint": "Légende optionnelle. {{count}} / 4096 caractères",
+      "captionPlaceholder": "Légende (optionnelle)…",
+      "charCount": "{{count}} / {{max}} caractères",
+      "captionHint": "Légende optionnelle, {{max}} caractères maximum.",
       "attachment": "Fichier",
-      "attachmentHint": "Photo (JPG/PNG, 16 Mo), vidéo (MP4/MKV/AVI, 100 Mo) ou document (50 Mo).",
-      "imageHint": "JPG ou PNG, 16 Mo maximum par photo. Jusqu’à 10 photos : elles partent l’une après l’autre, et la légende n’est mise que sur la première.",
-      "attachmentAdd": "Ajouter des images",
-      "videoHint": "MP4, MKV ou AVI, 100 Mo maximum.",
-      "docHint": "PDF, Office, ZIP… 50 Mo maximum.",
+      "imageHint": "{{ext}}, {{mb}} Mo maximum par photo. Jusqu’à {{max}} photos, envoyées l’une après l’autre.",
+      "videoHint": "{{ext}}, {{mb}} Mo maximum.",
+      "docHint": "{{ext}}, {{mb}} Mo maximum.",
       "attachmentChoose": "Joindre un fichier",
+      "attachmentAdd": "Ajouter des photos",
       "attachmentChange": "Remplacer le fichier",
-      "attachmentRemove": "Retirer"
+      "attachmentRemove": "Retirer",
+      "reorderHint": "Glissez-déposez les fichiers (ou utilisez ↑ ↓) pour choisir l’ordre : celui du haut part en premier.",
+      "moveUp": "Monter {{name}}",
+      "moveDown": "Descendre {{name}}"
     },
     "messageTypes": {
       "text": "Texte",
-      "image": "Image + texte",
+      "image": "Photos + texte",
       "video": "Vidéo + texte",
       "file": "Document + texte"
     },
-    "recipients": "{{count}} numéros sur WhatsApp",
-    "estimate": "Durée estimée : ~{{minutes}} min",
-    "verify": {
-      "checking": "Vérification de {{count}} numéros sur WhatsApp…",
-      "ok": "{{count}} numéros sont sur WhatsApp",
-      "skipped": "{{count}} absents de WhatsApp",
-      "failed": "{{count}} non vérifiés (erreur)",
-      "skippedTitle": "Absents de WhatsApp"
+    "check": {
+      "action": "Vérifier ces numéros",
+      "checking": "Vérification…",
+      "valid_one": "{{count}} numéro valide",
+      "valid_other": "{{count}} numéros valides",
+      "invalid_one": "{{count}} ligne illisible, ignorée",
+      "invalid_other": "{{count}} lignes illisibles, ignorées",
+      "duplicates_one": "{{count}} doublon retiré",
+      "duplicates_other": "{{count}} doublons retirés",
+      "optedOut_one": "{{count}} numéro exclu : il ne recevra rien",
+      "optedOut_other": "{{count}} numéros exclus : ils ne recevront rien",
+      "notice": "Chaque numéro est vérifié sur WhatsApp juste avant l’envoi ; ceux qui n’y sont pas seront ignorés."
     },
     "contacts": {
       "load": "Charger les contacts",
       "loading": "Chargement des contacts…",
-      "ready": "{{count}} contacts",
-      "selected": "{{count}} sélectionnés",
+      "ready_one": "{{count}} contact",
+      "ready_other": "{{count}} contacts",
+      "hidden_one": "{{count}} contact masqué par WhatsApp (numéro non visible) n’est pas listé.",
+      "hidden_other": "{{count}} contacts masqués par WhatsApp (numéro non visible) ne sont pas listés.",
+      "selected_one": "{{count}} sélectionné",
+      "selected_other": "{{count}} sélectionnés",
       "empty": "Aucun contact trouvé sur ce compte.",
       "selectAll": "Tout sélectionner",
       "selectNone": "Tout désélectionner",
-      "useSelection": "Utiliser la sélection"
+      "useSelection": "Utiliser la sélection",
+      "needConnection": "Connectez WhatsApp pour charger vos contacts."
     },
     "review": {
       "recipients": "Destinataires",
+      "recipientsCount_one": "{{count}} numéro",
+      "recipientsCount_other": "{{count}} numéros",
+      "estimate": "Durée estimée : environ {{duration}} (pause de {{min}} à {{max}} s entre deux numéros).",
+      "dailyLimit": "Limite de {{limit}} envois par 24 h : {{used}} déjà utilisés. Au-delà, la campagne se met en pause et reprend seule.",
       "message": "Aperçu du message",
-      "attachment": "Pièce jointe",
-      "captionOnly": "Sans légende — le fichier sera envoyé tel quel"
+      "captionOnly": "Sans légende : le fichier sera envoyé seul.",
+      "warning": "N’envoyez qu’à des personnes qui ont accepté de recevoir vos messages. Les envois de masse non sollicités font bannir les numéros par WhatsApp."
     },
     "actions": {
-      "parse": "Utiliser ces numéros",
       "start": "Lancer la campagne",
-      "cancel": "Annuler la campagne",
-      "new": "Nouvelle campagne",
-      "retryCheck": "Réessayer les erreurs"
+      "starting": "Création…"
     },
-    "progress": {
-      "title": "Campagne en cours",
-      "sent": "Envoyés",
-      "failed": "Échoués",
-      "skipped": "Ignorés",
-      "pending": "En attente",
-      "status": "Statut : {{status}}"
-    },
-    "done": {
-      "title": "Campagne terminée",
-      "summary": "{{sent}} envoyés · {{failed}} échoués · {{skipped}} ignorés"
-    },
+    "created": "Campagne créée. Elle partira dès que les campagnes précédentes seront finies.",
     "errors": {
-      "noNumbers": "Ajoutez au moins un numéro.",
-      "noMessage": "Rédigez un message ou joignez un fichier.",
-      "noneOnWhatsApp": "Aucun de ces numéros n’est sur WhatsApp.",
-      "checkFailed": "Impossible de vérifier les numéros.",
-      "contactsFailed": "Impossible de charger les contacts WhatsApp.",
-      "noSelection": "Sélectionnez au moins un contact.",
+      "noNumbers": "Ajoutez au moins un numéro valide.",
+      "noMessage": "Rédigez un message.",
       "needMedia": "Joignez un fichier pour ce type de message.",
       "wrongMediaType": "Ce fichier ne correspond pas au type choisi.",
-      "startFailed": "Impossible de démarrer la campagne.",
       "fileType": "Ce type de fichier n’est pas autorisé.",
-      "fileTooLarge": "Fichier trop volumineux (max {{max}} Mo pour {{kind}}).",
-      "tooManyImages": "{{max}} photos maximum par campagne."
+      "fileTooLarge": "Fichier trop volumineux ({{max}} Mo maximum).",
+      "tooManyImages": "{{max}} photos maximum par campagne.",
+      "fileEmpty": "Le fichier ne contient aucun numéro."
     },
     "mediaKind": {
       "image": "photo",
       "video": "vidéo",
       "file": "document"
+    },
+    "order": {
+      "label": "Ordre d’envoi",
+      "after": "Visuels d’abord, texte en dernier",
+      "before": "Texte d’abord, visuels ensuite",
+      "caption": "Texte en légende du premier visuel",
+      "separateHint": "Le texte part dans un message séparé : jusqu’à {{max}} caractères."
     }
+  },
+  "exclusions": {
+    "title": "Liste d’exclusion",
+    "subtitle": "Les numéros listés ici ne reçoivent plus rien, même s’ils sont dans une campagne. Ajoutez ceux qui vous demandent d’arrêter.",
+    "add": "Ajouter à la liste",
+    "addLabel": "Numéros à exclure",
+    "addPlaceholder": "Un numéro par ligne",
+    "added": "{{added}} ajouté(s), {{already}} déjà présent(s).",
+    "invalid": "Lignes illisibles ignorées : {{list}}",
+    "empty": "Aucun numéro exclu.",
+    "addedOn": "Ajouté le {{date}}",
+    "remove": "Retirer",
+    "removeConfirm": "Retirer {{phone}} de la liste d’exclusion ? Il pourra de nouveau recevoir vos campagnes.",
+    "removed": "Numéro retiré de la liste.",
+    "total_one": "{{count}} numéro exclu",
+    "total_other": "{{count}} numéros exclus"
+  },
+  "duration": {
+    "minutes_one": "{{count}} minute",
+    "minutes_other": "{{count}} minutes",
+    "hours": "{{h}} h {{m}} min"
+  },
+  "apiErrors": {
+    "network_error": "Serveur injoignable. Vérifiez qu’il tourne.",
+    "unauthorized": "Session expirée. Reconnectez-vous.",
+    "too_many_attempts": "Trop d’essais. Réessayez dans {{retryAfterSeconds}} s.",
+    "invalid_credentials": "Identifiant ou mot de passe incorrect.",
+    "credentials_required": "Identifiant et mot de passe requis.",
+    "whatsapp_unavailable": "Le service WhatsApp (GOWA) ne répond pas.",
+    "qr_unavailable": "QR code indisponible pour le moment.",
+    "contacts_unavailable": "Impossible de charger les contacts WhatsApp.",
+    "logout_failed": "La déconnexion de WhatsApp a échoué.",
+    "campaign_not_found": "Campagne introuvable.",
+    "campaign_active": "Annulez la campagne ou attendez sa fin avant de la supprimer.",
+    "campaign_busy": "Un envoi est en cours pour cette campagne. Réessayez dans quelques secondes.",
+    "campaign_finished": "Cette campagne est déjà terminée.",
+    "campaign_not_active": "Cette campagne n’est plus active.",
+    "campaign_not_paused": "Cette campagne n’est pas en pause.",
+    "nothing_to_retry": "Aucun échec à renvoyer.",
+    "invalid_numbers": "Certains numéros sont invalides : {{sample}}",
+    "numbers_required": "Ajoutez au moins un numéro.",
+    "too_many_numbers": "{{max}} numéros maximum par campagne.",
+    "invalid_delay": "Délai invalide.",
+    "invalid_list": "Liste de numéros illisible.",
+    "message_required": "Rédigez un message ou joignez un fichier.",
+    "message_too_long": "Message trop long ({{max}} caractères maximum).",
+    "only_photos_together": "Plusieurs fichiers ne sont possibles qu’avec des photos.",
+    "too_many_files": "{{max}} photos maximum par campagne.",
+    "file_type_not_allowed": "Ce type de fichier n’est pas autorisé.",
+    "file_content_mismatch": "Le contenu du fichier ne correspond pas à son extension.",
+    "file_empty": "Le fichier est vide.",
+    "file_too_large": "Fichier trop volumineux ({{maxMb}} Mo maximum).",
+    "upload_failed": "L’envoi du fichier a échoué.",
+    "request_too_large": "Envoi trop volumineux.",
+    "opt_out_not_found": "Ce numéro n’est pas dans la liste d’exclusion.",
+    "invalid_status_filter": "Filtre inconnu.",
+    "invalid_query": "Requête invalide.",
+    "invalid_json": "Requête invalide.",
+    "not_found": "Introuvable.",
+    "internal": "Erreur interne du serveur. Consultez ses journaux.",
+    "unknown": "Une erreur est survenue.",
+    "invalid_text_position": "Ordre d’envoi inconnu."
   }
 }

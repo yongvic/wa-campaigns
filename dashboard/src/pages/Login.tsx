@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Eye, EyeOff, Languages } from 'lucide-react';
 import { CustomSelect } from '../components/CustomSelect';
 import { languageOptions, resolveSupportedLanguage, type SupportedLanguage } from '../i18n';
-import { authApi } from '../services/api';
+import { ApiError, authApi } from '../services/api';
+import { errorMessage } from '../utils/format';
 import './Login.css';
 
 interface LoginProps {
@@ -39,12 +40,7 @@ export function Login({ onLogin }: LoginProps) {
       await authApi.login(username.trim(), password);
       onLogin();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      setError(
-        msg.toLowerCase().includes('invalid')
-          ? t('login.invalidCredentials')
-          : t('login.connectionError'),
-      );
+      setError(err instanceof ApiError ? errorMessage(t, err) : t('login.connectionError'));
     } finally {
       setIsLoading(false);
     }

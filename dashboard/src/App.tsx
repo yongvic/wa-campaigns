@@ -16,6 +16,15 @@ const Connection = lazy(() =>
 const Campaigns = lazy(() =>
   import('./pages/Campaigns').then(m => ({ default: m.Campaigns })),
 );
+const NewCampaign = lazy(() =>
+  import('./pages/NewCampaign').then(m => ({ default: m.NewCampaign })),
+);
+const CampaignDetail = lazy(() =>
+  import('./pages/CampaignDetail').then(m => ({ default: m.CampaignDetail })),
+);
+const Exclusions = lazy(() =>
+  import('./pages/Exclusions').then(m => ({ default: m.Exclusions })),
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -91,6 +100,9 @@ function AppContent() {
             <Route path="/" element={<Layout onLogout={handleLogout} />}>
               <Route index element={<Navigate to="/campaigns" replace />} />
               <Route path="campaigns" element={<Campaigns />} />
+              <Route path="campaigns/new" element={<NewCampaign />} />
+              <Route path="campaigns/:id" element={<CampaignDetail />} />
+              <Route path="exclusions" element={<Exclusions />} />
               <Route path="connection" element={<Connection />} />
               <Route path="*" element={<Navigate to="/campaigns" replace />} />
             </Route>
