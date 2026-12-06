@@ -8,6 +8,7 @@ L'envoi passe par **GOWA** ([go-whatsapp-web-multidevice](https://github.com/ald
 
 ## Sommaire
 
+- [Aperçu](#aperçu)
 - [Démarrage local (Docker)](#démarrage-local-docker)
 - [Utilisation](#utilisation)
 - [Ce que garantit l'envoi](#ce-que-garantit-lenvoi)
@@ -18,6 +19,16 @@ L'envoi passe par **GOWA** ([go-whatsapp-web-multidevice](https://github.com/ald
 - [Mise à jour depuis la version 1](#mise-à-jour-depuis-la-version-1)
 - [Déploiement sur un serveur](#déploiement-sur-un-serveur)
 - [Architecture](#architecture)
+
+## Aperçu
+
+| Campagnes | Suivi d'une campagne |
+| --- | --- |
+| ![Liste des campagnes, avec la progression de chacune](docs/screenshots/campagnes.png) | ![Détail d'une campagne en cours : envoyés, échoués, ignorés, restants, pause et annulation](docs/screenshots/campagne-detail.png) |
+| **Nouvelle campagne** | **Liste d'exclusion** |
+| ![Assistant de création, étape Message : texte, photos, vidéo ou document](docs/screenshots/nouvelle-campagne.png) | ![Liste des numéros qui ne reçoivent plus rien](docs/screenshots/exclusions.png) |
+| **Connexion WhatsApp** | |
+| ![Connexion WhatsApp : QR code à scanner, ou état connecté](docs/screenshots/connexion.png) | |
 
 ## Démarrage local (Docker)
 
